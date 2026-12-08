@@ -100,7 +100,7 @@ class AIManager:
         self.conversation_buffer = ConversationBuffer(session_mgr=self.session_manager)
         self.openrouter_client = openrouter_cli or openrouter_client
 
-        raw_model = self.llm.get("model", "google/gemini-2.5-flash")
+        raw_model = self.llm.get("model", "google/gemini-3-flash-preview")
         interp_model = raw_model if raw_model.startswith("openrouter/") else f"openrouter/{raw_model}"
 
         prompt_file = Path(__file__).parent.parent.parent / "prompts" / "system.md"
@@ -406,7 +406,11 @@ class AIManager:
                 val_ok, val_err = validate_openrouter_messages(messages)
                 if not val_ok:
                     logger.warning(f"OpenRouter message sequence validation warning: {val_err}")
-                    break
+                    if round_idx == 0 and len(messages) > 2:
+                        # Скидаємо пошкоджену стару історію, залишаючи системний промпт і поточний запит
+                        messages = [messages[0], messages[-1]]
+                    else:
+                        break
 
                 allow_tools = tools_param if (round_idx < MAX_TOOL_ROUNDS - 1) else None
                 data = self.openrouter_client.send_chat_completion(
@@ -429,7 +433,13 @@ class AIManager:
                         "tool_calls": tool_calls
                     }
                     if first_assistant_tc_msg is None:
-                        first_assistant_tc_msg = assistant_tc_msg
+                        first_assistant_tc_msg = {
+                            "role": "assistant",
+                            "content": msg.get("content") or None,
+                            "tool_calls": list(tool_calls),
+                        }
+                    else:
+                        first_assistant_tc_msg["tool_calls"].extend(tool_calls)
                     messages.append(assistant_tc_msg)
 
                     for tc in tool_calls:

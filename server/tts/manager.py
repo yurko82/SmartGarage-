@@ -231,7 +231,7 @@ class TTSManager:
         if not clean_text:
             raise TTSError("Порожній текст після нормалізації")
 
-        chosen_prov_name = (provider_name or self.active_provider_name).lower()
+        chosen_prov_name = (provider_name or kwargs.get("provider") or self.active_provider_name).lower()
         primary_provider = self.get_provider(chosen_prov_name)
         if not primary_provider:
             logger.warning(f"Провайдер '{chosen_prov_name}' не знайдено, переходимо на '{self.fallback_provider_name}'")

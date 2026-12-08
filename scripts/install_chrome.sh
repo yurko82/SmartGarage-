@@ -19,7 +19,7 @@ if [ "$EUID" -ne 0 ]; then
     exit 1
 fi
 
-TARGET_USER="yurko"
+TARGET_USER="${SUDO_USER:-$USER}"
 DEB_PATH="/tmp/google-chrome-stable_current_amd64.deb"
 
 # 1. Завантаження якщо файл відсутній або пошкоджений

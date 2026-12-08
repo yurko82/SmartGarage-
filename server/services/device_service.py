@@ -117,26 +117,27 @@ class DeviceService:
             "source": "fallback",
         }
 
-        # 1. Спроба отримати свіжі дані від ESP32
+        # 1. Отримання актуального стану та телеметрії від ESP32
         if self.esp32:
             try:
-                esp_data = self.esp32.get_status()
+                esp_data = self.esp32.get_telemetry()
                 if esp_data and isinstance(esp_data, dict):
                     result.update(esp_data)
-                    result["online"] = True
-                    result["source"] = "esp32"
+                    result["online"] = bool(esp_data.get("online", False))
+                    result["source"] = "esp32" if result["online"] else "esp32_cached"
             except Exception as e:
                 logger.warning(f"Помилка опитування ESP32: {e}")
 
         # 2. Доповнення/оновлення даними BLE датчиків, якщо доступні
         if self.bt_sensors:
             try:
-                sensor_data = self.bt_sensors.get_latest_data()
-                if sensor_data:
-                    if "floors" not in result or not result["floors"]:
+                ble_telemetry = self.bt_sensors.get_telemetry()
+                sensor_floors = ble_telemetry.get("floors", {}) if isinstance(ble_telemetry, dict) else {}
+                if isinstance(sensor_floors, dict):
+                    if "floors" not in result or not isinstance(result["floors"], dict):
                         result["floors"] = {}
-                    for k, v in sensor_data.items():
-                        if k not in result["floors"] or not result["floors"][k].get("online"):
+                    for k, v in sensor_floors.items():
+                        if isinstance(v, dict) and (k not in result["floors"] or not result["floors"][k].get("online")):
                             result["floors"][k] = v
             except Exception as e:
                 logger.debug(f"Помилка отримання даних BluetoothSensorManager: {e}")
@@ -146,7 +147,7 @@ class DeviceService:
             try:
                 latest = self.telemetry_db.get_latest_by_floor()
                 if latest:
-                    if "floors" not in result:
+                    if "floors" not in result or not isinstance(result["floors"], dict):
                         result["floors"] = {}
                     for floor_key, rec in latest.items():
                         if floor_key not in result["floors"]:
@@ -160,60 +161,83 @@ class DeviceService:
         return result
 
     def trigger_door(self) -> bool:
-        """Подати імпульс на реле відкриття/закриття гаражних воріт."""
-        if not self.esp32:
-            logger.error("ESP32 недоступний для команди trigger_door")
-            return False
-        try:
-            return bool(self.esp32.trigger_door())
-        except Exception as e:
-            logger.error(f"Помилка виконання trigger_door: {e}")
-            return False
-
-    def set_light(self, state: bool, zone: str = "main") -> bool:
-        """Керування освітленням (підтримка зони main через реле ESP32, або RF зон floor2/basement)."""
-        zone_lower = (zone or "main").lower().strip()
-
-        # Зони радіореле 433 МГц
-        if zone_lower in ("floor2", "basement", "2nd_floor", "підвал", "2-й поверх"):
-            target_zone = "floor2" if ("2" in zone_lower or "поверх" in zone_lower) else "basement"
-            if self.esp32 and hasattr(self.esp32, "control_relay_zone"):
-                return bool(self.esp32.control_relay_zone(target_zone, "on" if state else "off"))
-            if self.esp32:
-                cmd = f"LIGHT:{target_zone.upper()}:{'ON' if state else 'OFF'}"
-                res = self.esp32.send_command(cmd)
-                return bool(res and res.get("status") == "ok")
-            return False
-
-        # Основна зона (main relay на ESP32)
+        """Керування воротами заблоковано політикою безпеки (привід не встановлений)."""
+        logger.warning("Керування воротами вимкнено: привід не встановлений")
         if self.esp32:
             try:
-                res = self.esp32.set_light(state)
-                return bool(res)
+                self.esp32.door_toggle()
             except Exception as e:
-                logger.error(f"Помилка ввімкнення світла: {e}")
+                logger.error(f"Помилка логування блокування воріт: {e}")
+        return False
+
+    def set_light(self, state: bool, zone: str = "main") -> bool:
+        """Керування освітленням (основна зона через реле ESP32 або RF-зони 433 МГц)."""
+        if not self.esp32:
+            return False
+
+        zone_lower = (zone or "main").lower().strip()
+        zone_aliases = {
+            "floor2": "floor2_light",
+            "2nd_floor": "floor2_light",
+            "2-й поверх": "floor2_light",
+            "floor2_light": "floor2_light",
+            "basement": "basement_light",
+            "підвал": "basement_light",
+            "basement_light": "basement_light",
+            "floor2_kitchen": "floor2_kitchen",
+            "kitchen": "floor2_kitchen",
+            "floor2_living_room": "floor2_living_room",
+            "living_room": "floor2_living_room",
+            "all": "all",
+            "all_lights": "all",
+        }
+
+        if zone_lower in zone_aliases:
+            target_zone = zone_aliases[zone_lower]
+            try:
+                return bool(self.esp32.control_zone(target_zone, "on" if state else "off"))
+            except Exception as e:
+                logger.error(f"Помилка керування зоною '{target_zone}': {e}")
                 return False
 
-        return False
+        # Основна зона (main relay на ESP32)
+        try:
+            if state:
+                return bool(self.esp32.light_on())
+            self.esp32.light_off()
+            last_ok = getattr(self.esp32, "last_command_ok", None)
+            if isinstance(last_ok, bool):
+                return last_ok
+            return True
+        except Exception as e:
+            logger.error(f"Помилка керування світлом: {e}")
+            return False
 
     def set_fan(self, state: bool) -> bool:
         """Керування витяжним вентилятором гаража."""
         if not self.esp32:
             return False
         try:
-            return bool(self.esp32.set_fan(state))
+            if state:
+                return bool(self.esp32.fan_on())
+            self.esp32.fan_off()
+            last_ok = getattr(self.esp32, "last_command_ok", None)
+            if isinstance(last_ok, bool):
+                return last_ok
+            return True
         except Exception as e:
             logger.error(f"Помилка керування вентилятором: {e}")
             return False
 
     def send_rf_code(self, code: int, protocol: int = 1) -> bool:
         """Відправити довільний 24-бітний радіокод 433 МГц."""
-        if self.esp32:
-            if hasattr(self.esp32, "rf_transmit"):
-                return bool(self.esp32.rf_transmit(code))
-            res = self.esp32.send_command(f"RF_SEND:{code}")
-            return bool(res and (res.get("status") == "ok" or "rf_sent" in res))
-        return False
+        if not self.esp32:
+            return False
+        try:
+            return bool(self.esp32.rf_transmit(code, protocol=protocol))
+        except Exception as e:
+            logger.error(f"Помилка передачі RF-коду: {e}")
+            return False
 
     def get_rf_diagnostics(self) -> dict[str, Any]:
         """Отримати діагностику радіотракту CC1101 (MARC стан, RSSI, версія чіпа)."""
@@ -246,10 +270,19 @@ class DeviceService:
             return False
         try:
             dev_target = (device or "jbl").lower().strip()
-            # Маршрутизація на конкретний пристрій або дефолтний
             if dev_target in ("jxbt", "jx-bt", "floor1", "1-й поверх"):
-                return bool(self.speaker.play_on_speaker("floor1", source, track_title=title))
-            return bool(self.speaker.play_file(source, track_title=title))
+                target_speaker = "floor1"
+            elif dev_target in ("jbl", "garage", "гараж"):
+                target_speaker = "garage"
+            else:
+                target_speaker = device
+
+            if not self.speaker.switch_speaker(target_speaker):
+                return False
+
+            if source.startswith(("http://", "https://")):
+                return bool(self.speaker.play_stream(source, track_title=title or None))
+            return bool(self.speaker.play_file(source, track_title=title or None))
         except Exception as e:
             logger.error(f"Помилка відтворення аудіо: {e}")
             return False
@@ -280,17 +313,24 @@ class DeviceService:
             return {"status": "error", "error": str(e), "devices": {}}
 
     def projector_control(self, action: str) -> bool:
-        """Керування проєктором гаража (on, off, toggle, status)."""
+        """Керування проєктором гаража (on, off, power_off, toggle, status, mirror_stop)."""
         if not self.projector:
             return False
         try:
-            act = action.lower().strip()
+            act = (action or "").lower().strip()
             if act == "on":
-                return bool(self.projector.turn_on())
-            elif act == "off":
-                return bool(self.projector.turn_off())
+                return bool(self.projector.is_reachable() or self.projector.send_rest_command("POWER"))
+            elif act in ("off", "power_off"):
+                self.projector.stop_mirroring()
+                self.projector.stop_video()
+                return bool(self.projector.send_rest_command("POWER"))
             elif act == "toggle":
-                return bool(self.projector.toggle())
+                return bool(self.projector.send_rest_command("POWER"))
+            elif act == "status":
+                return bool(self.projector.is_reachable())
+            elif act == "mirror_stop":
+                self.projector.stop_mirroring()
+                return bool(self.projector.stop_video())
             return False
         except Exception as e:
             logger.error(f"Помилка керування проєктором: {e}")

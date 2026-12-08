@@ -26,9 +26,6 @@ class TelemetryDB:
         self._lock = threading.RLock()
         self._initialized_paths: set[str] = set()
         self._last_record_per_floor: dict[str, dict[str, Any]] = {}
-        with self._lock:
-            conn = self._get_connection()
-            conn.close()
 
     def _ensure_schema(self, conn: sqlite3.Connection):
         cur = conn.cursor()
@@ -79,6 +76,15 @@ class TelemetryDB:
         """
         if temperature is None and humidity is None:
             return False
+
+        if humidity is not None:
+            try:
+                h_val = float(humidity)
+                if h_val > 100.0:
+                    rec = round(h_val * 100) & 0xFF
+                    humidity = float(rec) if 0 <= rec <= 100 else min(100.0, max(0.0, h_val))
+            except (ValueError, TypeError):
+                pass
 
         now = timestamp if timestamp is not None else time.time()
         floor_key = str(floor or "garage").lower().strip()

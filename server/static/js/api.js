@@ -97,8 +97,8 @@
         }
 
         if (!response.ok) {
-            const errMsg = (data && (data.error || data.message))
-                ? (data.error || data.message)
+            const errMsg = (data && (data.error || data.message || data.response))
+                ? (data.error || data.message || data.response)
                 : `Помилка сервера HTTP ${response.status} (${response.statusText})`;
             const httpErr = new Error(errMsg);
             httpErr.status = response.status;
@@ -106,6 +106,9 @@
 
             if (response.status === 401 || response.status === 403) {
                 sessionStorage.removeItem(STORAGE_KEY_AUTH);
+                if (response.status === 401) {
+                    setCsrfToken(null);
+                }
                 window.dispatchEvent(new CustomEvent('sg:auth-expired', { detail: { endpoint, status: response.status } }));
             }
 
@@ -114,6 +117,16 @@
         }
 
         return data;
+    }
+
+    function _speakerTargetPayload(target) {
+        if (!target) return {};
+        const clean = String(target).trim();
+        if (!clean) return {};
+        if (clean.includes(':')) {
+            return { mac: clean };
+        }
+        return { floor: clean, mac: clean };
     }
 
     // =========================================================================
@@ -180,37 +193,55 @@
         },
 
         async setLight(state) {
-            return await request('/api/light', {
+            return await request('/api/device/light/state', {
                 method: 'POST',
                 body: { state: Boolean(state) }
             });
         },
 
         async toggleLight() {
-            return await request('/api/light', {
+            return await request('/api/device/light/toggle', {
                 method: 'POST',
-                body: { action: 'toggle' }
+                body: {}
+            });
+        },
+
+        async toggleFan() {
+            return await request('/api/device/fan/toggle', {
+                method: 'POST',
+                body: {}
             });
         },
 
         async setZoneLight(zone, action) {
-            return await request('/api/zone_light', {
+            return await request('/api/device/zone/control', {
                 method: 'POST',
                 body: { zone: zone, action: action }
             });
         },
 
         async triggerDoor() {
-            return await request('/api/door', {
+            return await request('/api/device/door/toggle', {
                 method: 'POST',
                 body: {}
             });
         },
 
-        async projectorControl(action) {
-            return await request('/api/projector', {
+        async projectorControl(action, value = undefined) {
+            if (action === 'mirror' || action === 'mirror_start' || action === 'mirror_stop') {
+                const mirrorAction = action === 'mirror_start' ? 'start' : (action === 'mirror_stop' ? 'stop' : 'toggle');
+                return await request('/api/projector/mirror', {
+                    method: 'POST',
+                    body: { action: mirrorAction }
+                });
+            }
+            const payload = { action: action };
+            if (value !== undefined) {
+                payload.value = value;
+            }
+            return await request('/api/media/control', {
                 method: 'POST',
-                body: { action: action }
+                body: payload
             });
         },
 
@@ -227,38 +258,57 @@
             return await request('/api/speaker/status');
         },
 
-        async setVolume(volume, target = 'clip5') {
+        async switchSpeaker(target) {
+            return await request('/api/speaker/switch', {
+                method: 'POST',
+                body: _speakerTargetPayload(target)
+            });
+        },
+
+        async setVolume(volume, target = null) {
             return await request('/api/speaker/volume', {
                 method: 'POST',
-                body: { volume: Number(volume), target: target }
+                body: Object.assign({ value: Number(volume) }, _speakerTargetPayload(target))
             });
         },
 
-        async control(action, target = 'clip5') {
+        async control(action, position = undefined) {
+            const payload = { action: action };
+            if (position !== undefined) {
+                payload.position = position;
+            }
             return await request('/api/speaker/control', {
                 method: 'POST',
-                body: { action: action, target: target }
+                body: payload
             });
         },
 
-        async playRadio(streamUrl, name, target = 'clip5') {
+        async seek(positionOrDelta, isDelta = false) {
+            const payload = isDelta ? { delta: Number(positionOrDelta) } : { position: Number(positionOrDelta) };
+            return await request('/api/speaker/seek', {
+                method: 'POST',
+                body: payload
+            });
+        },
+
+        async playRadio(streamUrl, name, target = null) {
             return await request('/api/radio/play', {
                 method: 'POST',
-                body: { url: streamUrl, name: name, target: target }
+                body: Object.assign({ url: streamUrl, name: name }, _speakerTargetPayload(target))
             });
         },
 
-        async connect(target = 'clip5') {
+        async connect(target = null) {
             return await request('/api/speaker/connect', {
                 method: 'POST',
-                body: { target: target }
+                body: _speakerTargetPayload(target)
             });
         },
 
-        async disconnect(target = 'clip5') {
+        async disconnect() {
             return await request('/api/speaker/disconnect', {
                 method: 'POST',
-                body: { target: target }
+                body: {}
             });
         }
     };
@@ -268,21 +318,31 @@
     // =========================================================================
     const telemetry = {
         async getLatest() {
-            return await request('/api/telemetry');
+            return await request('/api/garage/state');
         },
 
-        async getHistory(limit = 100) {
-            return await request(`/api/telemetry/history?limit=${limit}`);
+        async getHistory(limit = 100, floor = '', hours = 24) {
+            const params = new URLSearchParams({
+                limit: String(limit),
+                hours: String(hours)
+            });
+            if (floor) {
+                params.set('floor', floor);
+            }
+            return await request(`/api/telemetry/history?${params.toString()}`);
         },
 
         async getPresence() {
-            return await request('/api/presence');
+            return await request('/api/presence/status');
         },
 
-        async triggerScan(duration = 5) {
-            return await request('/api/presence/scan', {
-                method: 'POST',
-                body: { duration: duration }
+        async triggerScan(duration = 15, onlyNew = true) {
+            const params = new URLSearchParams({
+                duration: String(duration),
+                only_new: onlyNew ? 'true' : 'false'
+            });
+            return await request(`/api/presence/scan?${params.toString()}`, {
+                method: 'POST'
             });
         }
     };
@@ -322,14 +382,27 @@
         }
     };
 
+    // =========================================================================
+    // ПІДСИСТЕМА ШТАБУ СУББОТІВ (SQUAD HQ)
+    // =========================================================================
+    async function getSquadState() {
+        return await request('/api/squad/state');
+    }
+
+    const squad = {
+        getState: getSquadState
+    };
+
     return {
         request: request,
         getCsrfToken: getCsrfToken,
         setCsrfToken: setCsrfToken,
+        getSquadState: getSquadState,
         auth: auth,
         devices: devices,
         speaker: speaker,
         telemetry: telemetry,
-        rf: rf
+        rf: rf,
+        squad: squad
     };
 }));

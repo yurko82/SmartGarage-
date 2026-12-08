@@ -1,10 +1,11 @@
 import base64
+import hmac
 import json
 import logging
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 import requests
 
@@ -14,24 +15,73 @@ logger = logging.getLogger(__name__)
 class TelegramBot:
     """Telegram Bot for remote SmartGarage monitoring, notifications, and control."""
 
+    @property
+    def config_path(self) -> Path:
+        if getattr(self, "_custom_config_path", None) is not None:
+            return self._custom_config_path  # type: ignore[return-value]
+        from server.utils.paths import get_data_root
+        return get_data_root() / "config" / "config.yaml"
+
+    @config_path.setter
+    def config_path(self, val: str | Path | None) -> None:
+        self._custom_config_path = Path(val) if val else None
+
     def __init__(self, garage, config_path: str | None = None):
         self.garage = garage
-        self.config_path = Path(config_path) if config_path else Path(__file__).resolve().parent.parent.parent / "config" / "config.yaml"
+        self._custom_config_path = Path(config_path) if config_path else None
         self._running = False
         self._thread: threading.Thread | None = None
         self._last_update_id = 0
+        self.admin_pin: str | None = None
         self._load_config()
 
     def _load_config(self):
         from server.config import config
-        tg_cfg = config.get("telegram", {}) if isinstance(config, dict) else {}
+        from server.security.auth import FORBIDDEN_DEFAULT_PINS, get_expected_pin
+
+        tg_cfg: dict[str, Any] = {}
+        if self._custom_config_path is not None and self._custom_config_path.exists():
+            try:
+                import yaml
+                with open(self._custom_config_path, encoding="utf-8") as f:
+                    loaded = yaml.safe_load(f) or {}
+                if isinstance(loaded, dict) and isinstance(loaded.get("telegram"), dict):
+                    tg_cfg = loaded["telegram"]
+            except Exception as e:
+                logger.warning(f"Failed to read custom Telegram config {self._custom_config_path}: {e}")
+
+        if not tg_cfg and isinstance(config, dict):
+            tg_cfg = config.get("telegram", {}) or {}
+
         self.enabled = tg_cfg.get("enabled", True)
-        self.token = tg_cfg.get("bot_token", "").strip()
+        self.token = str(tg_cfg.get("bot_token") or "").strip()
         self.admin_chat_id = tg_cfg.get("admin_chat_id")
-        self.admin_pin = str(tg_cfg.get("admin_pin", "7777")).strip()
+
+        raw_tg_pin = tg_cfg.get("admin_pin")
+        cand_pin = str(raw_tg_pin).strip() if raw_tg_pin is not None else ""
+        if cand_pin and cand_pin not in FORBIDDEN_DEFAULT_PINS and len(cand_pin) >= 4:
+            self.admin_pin = cand_pin
+        else:
+            self.admin_pin = get_expected_pin()
+
         self.notify_presence = tg_cfg.get("notify_presence", True)
         self.notify_door = tg_cfg.get("notify_door", True)
         self.api_base = f"https://api.telegram.org/bot{self.token}" if self.token else ""
+
+    def _is_pin_configured(self) -> bool:
+        from server.security.auth import FORBIDDEN_DEFAULT_PINS
+
+        expected = (self.admin_pin or "").strip() if self.admin_pin else ""
+        return bool(expected and expected not in FORBIDDEN_DEFAULT_PINS and len(expected) >= 4)
+
+    def _verify_admin_pin(self, candidate: str) -> bool:
+        if not self._is_pin_configured():
+            return False
+        expected = (self.admin_pin or "").strip()
+        cleaned = (candidate or "").strip()
+        if not cleaned:
+            return False
+        return hmac.compare_digest(cleaned.encode("utf-8"), expected.encode("utf-8"))
 
     def _save_admin_chat_id(self, chat_id: int):
         self.admin_chat_id = chat_id
@@ -94,7 +144,11 @@ class TelegramBot:
     def _get_updates(self, offset: int = 0, timeout: int = 20) -> list:
         try:
             url = f"{self.api_base}/getUpdates"
-            params = {"offset": offset, "timeout": timeout, "allowed_updates": ["message", "callback_query"]}
+            params: dict[str, str | int] = {
+                "offset": offset,
+                "timeout": timeout,
+                "allowed_updates": json.dumps(["message", "callback_query"]),
+            }
             r = requests.get(url, params=params, timeout=timeout + 5)
             if r.status_code == 200:
                 data = r.json()
@@ -109,7 +163,7 @@ class TelegramBot:
             return False
         try:
             url = f"{self.api_base}/sendMessage"
-            payload = {
+            payload: dict[str, Any] = {
                 "chat_id": chat_id,
                 "text": text,
                 "parse_mode": "Markdown",
@@ -127,7 +181,7 @@ class TelegramBot:
             return False
         try:
             url = f"{self.api_base}/editMessageText"
-            payload = {
+            payload: dict[str, Any] = {
                 "chat_id": chat_id,
                 "message_id": message_id,
                 "text": text,
@@ -149,7 +203,7 @@ class TelegramBot:
             return False
         try:
             url = f"{self.api_base}/editMessageMedia"
-            media_obj = {
+            media_obj: dict[str, Any] = {
                 "type": "photo",
                 "media": "attach://photo_file",
             }
@@ -157,9 +211,9 @@ class TelegramBot:
                 media_obj["caption"] = caption
                 media_obj["parse_mode"] = "Markdown"
 
-            data = {
-                "chat_id": chat_id,
-                "message_id": message_id,
+            data: dict[str, str] = {
+                "chat_id": str(chat_id),
+                "message_id": str(message_id),
                 "media": json.dumps(media_obj)
             }
             if reply_markup:
@@ -180,7 +234,7 @@ class TelegramBot:
             return False
         try:
             url = f"{self.api_base}/sendPhoto"
-            data = {"chat_id": chat_id}
+            data: dict[str, str] = {"chat_id": str(chat_id)}
             if caption:
                 data["caption"] = caption
                 data["parse_mode"] = "Markdown"
@@ -304,27 +358,19 @@ class TelegramBot:
         voice = msg.get("voice")
         logger.info(f"Telegram message from {user.get('username') or user.get('first_name')} (chat_id={chat_id}): '{text}'")
 
-        # Automatically save admin_chat_id if not set yet
-        if not self.admin_chat_id and chat_id:
-            self._save_admin_chat_id(chat_id)
-
         # Public info commands (pinout is always accessible)
         low = text.lower()
         if low in ("/pinout", "розпіновка", "піни", "підключення", "схема", "📌 розпіновка", "скинь розпіновку"):
             self._send_pinout(chat_id)
             return
 
-        if low in ("/rf", "/sniffer", "сніфер", "радіокод", "код", "📡 радіокод"):
-            self._send_rf_sniffer(chat_id)
-            return
-
-        # Authorization check
-        is_admin = (self.admin_chat_id is not None and str(chat_id) == str(self.admin_chat_id))
+        # Authorization check (strictly fail-closed; never auto-grant admin without valid PIN)
+        is_admin = bool(self.admin_chat_id) and chat_id is not None and str(chat_id) == str(self.admin_chat_id)
 
         # Check PIN authorization
         if not is_admin:
             clean_text = text.replace("/start", "").strip()
-            if clean_text == self.admin_pin:
+            if self._verify_admin_pin(clean_text):
                 self._save_admin_chat_id(chat_id)
                 welcome = (
                     f"🎉 *Вітаю, {user.get('first_name', 'Власнику')}!*\n\n"
@@ -334,12 +380,17 @@ class TelegramBot:
                 self.send_message(chat_id, welcome, reply_markup=self._get_main_keyboard())
                 self._send_pinout(chat_id)
                 return
+            if not self._is_pin_configured():
+                self.send_message(
+                    chat_id,
+                    "🔒 *Smart Garage Bot*\n\nДоступ обмежено: PIN-код адміністратора не налаштовано або є надто слабким.\n\n📌 Щоб переглянути схему підключення плати, натисніть /pinout."
+                )
             else:
                 self.send_message(
                     chat_id,
-                    "🔒 *Smart Garage Bot*\n\nВведіть PIN-код адміністратора (наприклад: `7777`), щоб отримати доступ до керування гаражем.\n\n📌 Щоб переглянути схему підключення плати, натисніть /pinout."
+                    "🔒 *Smart Garage Bot*\n\nВведіть PIN-код адміністратора, щоб отримати доступ до керування гаражем.\n\n📌 Щоб переглянути схему підключення плати, натисніть /pinout."
                 )
-                return
+            return
 
         # Authorized Admin Processing:
         # Handle Voice message
@@ -687,21 +738,39 @@ class TelegramBot:
 
     def _send_presence(self, chat_id: int):
         try:
-            p_status = self.garage.presence.get_status() if hasattr(self.garage, "presence") else {}
-            visitors = p_status.get("visitors_in_garage", [])
-            active = p_status.get("active_devices", [])
+            p_status = self.garage.presence.get_status() if hasattr(self.garage, "presence") and self.garage.presence else {}
+            present_now = p_status.get("present_now") or []
+            away_now = p_status.get("away_now") or []
+            devices = p_status.get("devices") or {}
 
-            if not active and not visitors:
-                self.send_message(chat_id, "👥 *У гаражі та поруч наразі нікого не виявлено.*")
+            if not present_now and isinstance(devices, dict):
+                present_now = [
+                    d for d in devices.values()
+                    if isinstance(d, dict) and d.get("status") == "present"
+                ]
+
+            if not present_now:
+                msg = "👥 *У гаражі та поруч наразі нікого не виявлено.*"
+                if away_now:
+                    msg += f"\n_(Зареєстровано пристроїв поза зоною: {len(away_now)})_"
+                self.send_message(chat_id, msg)
                 return
 
+            role_labels = {"owner": "власник", "family": "родина", "guest": "гість"}
             msg = "👥 *Виявлені пристрої та відвідувачі:*\n\n"
-            for d in active:
-                alias = d.get("alias") or d.get("name") or "Невідомий пристрій"
-                owner = f" ({d.get('owner')})" if d.get('owner') else ""
-                zone = d.get("zone", "поруч")
-                rssi = d.get("rssi", "--")
-                msg += f"• 📱 *{alias}{owner}* — зона: `{zone}` (RSSI: `{rssi} dBm`)\n"
+            for d in present_now:
+                name = d.get("name") or d.get("device_name") or d.get("alias") or "Невідомий пристрій"
+                dev_name = d.get("device_name")
+                dev_part = f" ({dev_name})" if dev_name and dev_name != name else ""
+                role_raw = str(d.get("role") or "").lower()
+                role_label = role_labels.get(role_raw, role_raw)
+                role_part = f" [{role_label}]" if role_label else ""
+                zone = d.get("proximity") or d.get("zone") or "поруч"
+                rssi = d.get("last_rssi") if d.get("last_rssi") is not None else d.get("rssi", "--")
+                msg += f"• 📱 *{name}{dev_part}*{role_part} — зона: `{zone}` (RSSI: `{rssi} dBm`)\n"
+
+            if away_now:
+                msg += f"\n_Поза зоною зараз: {len(away_now)} пристр._"
 
             self.send_message(chat_id, msg)
         except Exception as e:
@@ -743,24 +812,43 @@ class TelegramBot:
 
         # Answer callback to remove loading icon
         try:
-            requests.post(f"{self.api_base}/answerCallbackQuery", json={"callback_query_id": cb_id}, timeout=3)
+            if self.api_base:
+                requests.post(f"{self.api_base}/answerCallbackQuery", json={"callback_query_id": cb_id}, timeout=3)
         except Exception:
             pass
+
+        is_admin = bool(self.admin_chat_id) and chat_id is not None and str(chat_id) == str(self.admin_chat_id)
+        if not is_admin:
+            if chat_id is not None:
+                self.send_message(chat_id, "🔒 Доступ обмежено. Авторизуйтесь через PIN-код адміністратора.")
+            return
 
         if data in ("door_open", "door_close"):
             self.send_message(chat_id, "⚠️ Керування воротами вимкнено: привід воріт не планується / не встановлений.")
         elif data == "light_on":
-            self.garage.esp32.light_on()
-            self.send_message(chat_id, "💡 Світло увімкнено.")
+            ok = self.garage.esp32.light_on()
+            if ok and getattr(self.garage.esp32, "last_command_ok", True):
+                self.send_message(chat_id, "💡 Світло увімкнено.")
+            else:
+                self.send_message(chat_id, "⚠️ Не вдалося увімкнути світло: ESP32 офлайн або помилка реле.")
         elif data == "light_off":
             self.garage.esp32.light_off()
-            self.send_message(chat_id, "🌑 Світло вимкнено.")
+            if getattr(self.garage.esp32, "last_command_ok", True):
+                self.send_message(chat_id, "🌑 Світло вимкнено.")
+            else:
+                self.send_message(chat_id, "⚠️ Не вдалося вимкнути світло: ESP32 офлайн або помилка реле.")
         elif data == "fan_on":
-            self.garage.esp32.fan_on()
-            self.send_message(chat_id, "💨 Вентиляцію увімкнено.")
+            ok = self.garage.esp32.fan_on()
+            if ok and getattr(self.garage.esp32, "last_command_ok", True):
+                self.send_message(chat_id, "💨 Вентиляцію увімкнено.")
+            else:
+                self.send_message(chat_id, "⚠️ Не вдалося увімкнути вентиляцію: ESP32 офлайн або помилка реле.")
         elif data == "fan_off":
             self.garage.esp32.fan_off()
-            self.send_message(chat_id, "🛑 Вентиляцію вимкнено.")
+            if getattr(self.garage.esp32, "last_command_ok", True):
+                self.send_message(chat_id, "🛑 Вентиляцію вимкнено.")
+            else:
+                self.send_message(chat_id, "⚠️ Не вдалося вимкнути вентиляцію: ESP32 офлайн або помилка реле.")
         elif data == "clim_menu":
             self._send_climate_menu(chat_id, message_id=msg.get("message_id"))
         elif data == "clim_floor1":
@@ -805,7 +893,7 @@ class TelegramBot:
 
             b64_audio = base64.b64encode(audio_data).decode("utf-8")
             payload = {
-                "model": "google/gemini-2.5-flash",
+                "model": "google/gemini-3-flash-preview",
                 "messages": [
                     {
                         "role": "user",

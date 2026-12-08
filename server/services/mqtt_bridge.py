@@ -13,13 +13,13 @@ import signal
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 # Compatible import with both aiomqtt and asyncio_mqtt
 try:
     from aiomqtt import Client, MqttError, Will
 except ImportError:
-    from asyncio_mqtt import Client, MqttError, Will
+    from asyncio_mqtt import Client, MqttError, Will  # type: ignore[import-not-found,no-redef]
 
 logging.basicConfig(
     level=logging.INFO,
@@ -33,7 +33,7 @@ CONFIG_PATH = PROJECT_ROOT / "config" / "config.yaml"
 
 def load_config() -> dict[str, Any]:
     """Load configuration from config/config.yaml."""
-    cfg = {}
+    cfg: dict[str, Any] = {}
     if CONFIG_PATH.exists():
         try:
             import yaml
@@ -75,7 +75,7 @@ class SmartGarageMQTTBridge:
             "identifiers": ["smartgarage_antigravity_core"],
             "name": "Smart Garage Antigravity",
             "model": "ESP32-S3 + Antigravity AI Core",
-            "manufacturer": "Yurko AI",
+            "manufacturer": "Smart Garage",
             "sw_version": "0.3.0"
         }
 
@@ -390,7 +390,7 @@ class SmartGarageMQTTBridge:
         while self.running:
             try:
                 logger.info(f"Connecting to MQTT Broker at {self.broker_host}:{self.broker_port}...")
-                client_kwargs = {
+                client_kwargs: dict[str, Any] = {
                     "hostname": self.broker_host,
                     "port": self.broker_port,
                     "will": will,

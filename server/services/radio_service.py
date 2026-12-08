@@ -1,11 +1,69 @@
+import re
 import time
 import urllib.parse
 from typing import Any, Dict, List, Optional
 
 import requests
 
+from server.services.ytmusic_service import is_russian_content
+
+
+def is_russian_station(station: dict[str, Any]) -> bool:
+    """Перевіряє, чи є радіостанція російською за країною, мовою, назвою, тегами або доменом."""
+    if not isinstance(station, dict):
+        return False
+
+    countrycode = str(station.get("countrycode") or "").strip().upper()
+    country = str(station.get("country") or "").strip().upper()
+    if (
+        countrycode in ("RU", "RUS", "RUSSIA")
+        or country in ("RU", "RUS", "RUSSIA", "RUSSIAN FEDERATION", "THE RUSSIAN FEDERATION")
+        or bool(re.search(r"\bRUSSIA\b", country))
+        or is_russian_content(country)
+    ):
+        return True
+
+    lang = str(station.get("language") or "").lower()
+    lang_codes = str(station.get("languagecodes") or "").lower()
+    lang_tokens = {t.strip() for t in re.split(r"[,;\s]+", f"{lang},{lang_codes}") if t.strip()}
+    if "ru" in lang_tokens or "rus" in lang_tokens or "russian" in lang_tokens or "русск" in lang or "російськ" in lang:
+        return True
+
+    name = str(station.get("name") or "")
+    tags = str(station.get("tags") or "")
+    if is_russian_content(name) or is_russian_content(tags):
+        return True
+
+    for url_key in ("url_resolved", "url", "homepage"):
+        raw_url = str(station.get(url_key) or "").strip()
+        if raw_url:
+            try:
+                parsed = urllib.parse.urlparse(raw_url)
+                if not parsed.hostname and not parsed.scheme:
+                    parsed = urllib.parse.urlparse(f"http://{raw_url}")
+                host = (parsed.hostname or "").lower().rstrip(".")
+                if host:
+                    hosts_to_check = {host}
+                    try:
+                        hosts_to_check.add(host.encode("idna").decode("ascii").lower())
+                    except Exception:
+                        pass
+                    try:
+                        hosts_to_check.add(host.encode("ascii").decode("idna").lower())
+                    except Exception:
+                        pass
+                    if any(
+                        h in ("ru", "su", "рф", "xn--p1ai")
+                        or h.endswith((".ru", ".su", ".рф", ".xn--p1ai"))
+                        for h in hosts_to_check
+                    ):
+                        return True
+            except Exception:
+                pass
+    return False
+
 # Fallback stations if external API is unreachable
-DEFAULT_UKRAINIAN_STATIONS = [
+DEFAULT_UKRAINIAN_STATIONS: list[dict[str, Any]] = [
     {
         "name": "Hit FM",
         "url": "https://online.hitfm.ua/HitFM",
@@ -167,9 +225,12 @@ class RadioService:
 
     def get_top_stations(self, limit: int = 24, country_code: str = "UA") -> list[dict[str, Any]]:
         """Get popular radio stations for a specific country (default Ukraine)."""
+        if (country_code or "").strip().upper() in ("RU", "RUS", "RUSSIA"):
+            return []
+
         now = time.time()
         if self._cache_top_stations and (now - self._cache_timestamp < self._cache_ttl):
-            return self._cache_top_stations[:limit]
+            return [s for s in self._cache_top_stations if not is_russian_station(s)][:limit]
 
         data = self._fetch_from_mirrors(
             f"/json/stations/bycountrycodeexact/{country_code}",
@@ -179,7 +240,7 @@ class RadioService:
         stations: list[dict[str, Any]] = []
         if data and isinstance(data, list):
             for s in data:
-                if (s.get("countrycode") or "").upper() == "RU":
+                if is_russian_station(s):
                     continue
                 stream_url = s.get("url_resolved") or s.get("url")
                 if not stream_url:
@@ -196,7 +257,7 @@ class RadioService:
                 })
 
         if not stations:
-            stations = DEFAULT_UKRAINIAN_STATIONS
+            stations = [st for st in DEFAULT_UKRAINIAN_STATIONS if not is_russian_station(st)]
 
         self._cache_top_stations = stations
         self._cache_timestamp = now
@@ -208,13 +269,21 @@ class RadioService:
         if not raw_q:
             return self.get_top_stations(limit=limit)
 
+        if is_russian_content(raw_q):
+            return []
+
         q_clean = raw_q.lower().replace("радіо", "").replace("radio", "").strip() or raw_q.lower()
         search_term = CYRILLIC_ALIASES.get(q_clean) or CYRILLIC_ALIASES.get(raw_q.lower(), raw_q)
+
+        if is_russian_content(q_clean) or is_russian_content(search_term):
+            return []
 
         # First, check direct match in default top Ukrainian stations
         exact_defaults = []
         term_lower = search_term.lower()
         for st in DEFAULT_UKRAINIAN_STATIONS:
+            if is_russian_station(st):
+                continue
             if (
                 term_lower in st["name"].lower()
                 or st["name"].lower() in term_lower
@@ -236,9 +305,9 @@ class RadioService:
 
         if data and isinstance(data, list):
             for s in data:
-                cc = (s.get("countrycode") or "").upper()
-                if cc == "RU":
+                if is_russian_station(s):
                     continue
+                cc = (s.get("countrycode") or "").upper()
                 stream_url = s.get("url_resolved") or s.get("url")
                 if not stream_url:
                     continue

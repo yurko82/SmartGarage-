@@ -12,10 +12,10 @@ bool NetworkManager::isRequestAuthorized() {
         strcmp(ESP32_API_KEY, "placeholder") == 0) {
         return false;
     }
-    if (server.hasHeader("X-API-Key") && server.header("X-API-Key") == ESP32_API_KEY) {
+    if (server.hasHeader("X-ESP32-Key") && server.header("X-ESP32-Key") == ESP32_API_KEY) {
         return true;
     }
-    if (server.hasArg("key") && server.arg("key") == ESP32_API_KEY) {
+    if (server.hasHeader("X-API-Key") && server.header("X-API-Key") == ESP32_API_KEY) {
         return true;
     }
     return false;
@@ -23,6 +23,18 @@ bool NetworkManager::isRequestAuthorized() {
 
 String NetworkManager::buildTelemetryJson() {
     JsonDocument doc;
+    if (bootNonce == 0) {
+        bootNonce = esp_random();
+        if (bootNonce == 0) bootNonce = 1;
+    }
+    telemetrySeq++;
+    doc["seq"] = telemetrySeq;
+    doc["nonce"] = String(bootNonce, HEX) + "-" + String(telemetrySeq);
+    time_t nowEpoch = time(nullptr);
+    if (nowEpoch > 1700000000L) {
+        doc["timestamp"] = (unsigned long)nowEpoch;
+    }
+
     doc["door"] = "unknown";
     doc["door_is_open"] = false;
     doc["door_is_closed"] = false;
@@ -117,7 +129,7 @@ void NetworkManager::sendTelemetryToServer() {
         HTTPClient http;
         http.begin(SERVER_TELEMETRY_URL);
         http.addHeader("Content-Type", "application/json");
-        http.addHeader("X-API-Key", ESP32_API_KEY);
+        http.addHeader("X-ESP32-Key", ESP32_API_KEY);
         http.setTimeout(2000);
         int httpCode = http.POST(jsonBody);
         if (httpCode > 0) {
@@ -133,12 +145,76 @@ void NetworkManager::publishMqttTelemetry() {
     mqttClient.publish(TOPIC_TELEMETRY, jsonBody.c_str(), false);
 }
 
+void NetworkManager::publishRelayState(const char* zone, bool state) {
+    if (!mqttClient.connected()) return;
+    char topic[64];
+    snprintf(topic, sizeof(topic), "smartgarage/relay/%s/state", zone);
+    mqttClient.publish(topic, state ? "ON" : "OFF", true);
+}
+
+void NetworkManager::publishRfRx(unsigned long code, unsigned int bits, unsigned int proto, unsigned int delay) {
+    if (!mqttClient.connected()) return;
+    char buf[128];
+    snprintf(buf, sizeof(buf), "{\"code\":%lu,\"hex\":\"0x%lX\",\"bits\":%u,\"proto\":%u,\"delay\":%u}",
+             code, code, bits, proto, delay);
+    mqttClient.publish(TOPIC_RF_RX, buf, false);
+}
+
+bool NetworkManager::isMqttConnected() {
+    return mqttClient.connected();
+}
+
 static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
-    char msg[128];
+    char msg[256];
     unsigned int copyLen = (length < sizeof(msg) - 1) ? length : sizeof(msg) - 1;
     memcpy(msg, payload, copyLen);
     msg[copyLen] = '\0';
-    netManager.processSerialCommand(String(msg));
+    String sTopic = String(topic);
+    String sMsg = String(msg);
+    sMsg.trim();
+
+    // 1. Топік: smartgarage/relay/<zone>/set (ON/OFF/TOGGLE)
+    if (sTopic.startsWith("smartgarage/relay/") && sTopic.endsWith("/set")) {
+        int startIdx = 18; // length of "smartgarage/relay/"
+        int endIdx = sTopic.length() - 4; // strip "/set"
+        String zone = sTopic.substring(startIdx, endIdx);
+        zone.toLowerCase();
+
+        bool turnOn = sMsg.equalsIgnoreCase("ON") || sMsg == "1" || sMsg.equalsIgnoreCase("TRUE");
+        bool isToggle = sMsg.equalsIgnoreCase("TOGGLE");
+
+        if (zone == "main_light" || zone == "light" || zone == "garage_light") {
+            if (isToggle) gateCtrl.setLight(!gateCtrl.isLightOn());
+            else gateCtrl.setLight(turnOn);
+            netManager.publishRelayState("main_light", gateCtrl.isLightOn());
+        } else if (zone == "basement_fan" || zone == "fan") {
+            if (isToggle) gateCtrl.setFan(!gateCtrl.isFanOn());
+            else gateCtrl.setFan(turnOn);
+            netManager.publishRelayState("basement_fan", gateCtrl.isFanOn());
+        }
+    }
+    // 2. Топік: smartgarage/rf/tx (JSON або код)
+    else if (sTopic == TOPIC_RF_TX) {
+        if (sMsg.startsWith("{")) {
+            JsonDocument doc;
+            DeserializationError err = deserializeJson(doc, sMsg);
+            if (!err) {
+                unsigned long code = doc["code"] | 0;
+                int repeats = doc["repeats"] | 10;
+                unsigned int delayUs = doc["delay"] | RF_PULSE_LENGTH;
+                if (code > 0) {
+                    rfSubsystem.transmitCode(code, repeats, delayUs);
+                }
+            }
+        } else {
+            unsigned long code = strtoul(sMsg.c_str(), NULL, 0);
+            if (code > 0) rfSubsystem.transmitCode(code, 10);
+        }
+    }
+    // 3. Загальна команда: smartgarage/esp32/command
+    else {
+        netManager.processSerialCommand(sMsg);
+    }
 }
 
 void NetworkManager::reconnectMqtt() {
@@ -153,11 +229,16 @@ void NetworkManager::reconnectMqtt() {
     if (mqttClient.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASSWORD, TOPIC_STATUS, 1, true, "offline")) {
         mqttClient.publish(TOPIC_STATUS, "online", true);
         mqttClient.subscribe(TOPIC_COMMAND);
+        mqttClient.subscribe(TOPIC_RF_TX);
+        mqttClient.subscribe(TOPIC_RELAY_SET);
         Serial.println("[MQTT] З'єднання успішно встановлено!");
     }
 }
 
 void NetworkManager::setupWebServer() {
+    const char* headerKeys[] = {"X-ESP32-Key", "X-API-Key"};
+    server.collectHeaders(headerKeys, 2);
+
     server.on("/", HTTP_GET, [this]() {
         server.send(200, "text/plain", "SmartGarage ESP32-S3 Gateway v2.0.0 Online");
     });
@@ -220,11 +301,19 @@ void NetworkManager::setupWebServer() {
     });
 
     server.on("/api/rf/diagnostics", HTTP_GET, [this]() {
+        if (!isRequestAuthorized()) {
+            server.send(401, "application/json", "{\"status\":\"error\",\"error\":\"Unauthorized\"}");
+            return;
+        }
         String diag = rfSubsystem.getDiagnosticsJson();
         server.send(200, "application/json", diag);
     });
 
     server.on("/api/ble/scan", HTTP_GET, [this]() {
+        if (!isRequestAuthorized()) {
+            server.send(401, "application/json", "{\"status\":\"error\",\"error\":\"Unauthorized\"}");
+            return;
+        }
         bleScanner.runActiveScan(10);
         server.send(200, "application/json", "{\"status\":\"ok\",\"message\":\"scan_completed\"}");
     });
@@ -259,11 +348,14 @@ void NetworkManager::init() {
     esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     WiFi.setAutoReconnect(true);
 
+#ifdef USE_STATIC_IP
     IPAddress staticIP(192, 168, 100, 114);
     IPAddress gateway(192, 168, 100, 1);
     IPAddress subnet(255, 255, 255, 0);
     WiFi.config(staticIP, gateway, subnet);
+#endif
 
+    Serial.printf("[WiFi] З'єднання з точкою '%s'...\n", WIFI_SSID);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     setupWebServer();
 }
@@ -282,8 +374,11 @@ void NetworkManager::update() {
     unsigned long now = millis();
     if (now - lastTelemetryTime >= TELEMETRY_INTERVAL) {
         lastTelemetryTime = now;
-        sendTelemetryToServer();
         publishMqttTelemetry();
+        // Якщо MQTT не підключено — надсилаємо через резервний HTTP POST
+        if (!mqttClient.connected()) {
+            sendTelemetryToServer();
+        }
     }
 }
 
@@ -294,22 +389,36 @@ void NetworkManager::processSerialCommand(String cmd) {
     if (cmd.equalsIgnoreCase("LIGHT_ON") || cmd.equalsIgnoreCase("CMD:LIGHT_ON") || cmd == "{\"command\":\"light_on\"}") {
         gateCtrl.setLight(true);
         rfSubsystem.transmitLight(true);
+        publishRelayState("main_light", true);
         Serial.println("RESP:{\"status\":\"ok\",\"light\":true}");
     } else if (cmd.equalsIgnoreCase("LIGHT_OFF") || cmd.equalsIgnoreCase("CMD:LIGHT_OFF") || cmd == "{\"command\":\"light_off\"}") {
         gateCtrl.setLight(false);
         rfSubsystem.transmitLight(false);
+        publishRelayState("main_light", false);
         Serial.println("RESP:{\"status\":\"ok\",\"light\":false}");
     } else if (cmd.equalsIgnoreCase("FAN_ON") || cmd.equalsIgnoreCase("CMD:FAN_ON") || cmd == "{\"command\":\"fan_on\"}") {
         gateCtrl.setFan(true);
+        publishRelayState("basement_fan", true);
         Serial.println("RESP:{\"status\":\"ok\",\"fan\":true}");
     } else if (cmd.equalsIgnoreCase("FAN_OFF") || cmd.equalsIgnoreCase("CMD:FAN_OFF") || cmd == "{\"command\":\"fan_off\"}") {
         gateCtrl.setFan(false);
+        publishRelayState("basement_fan", false);
         Serial.println("RESP:{\"status\":\"ok\",\"fan\":false}");
     } else if (cmd.startsWith("RF_SEND:") || cmd.startsWith("CMD:RF_SEND:")) {
-        int colIdx = cmd.lastIndexOf(':');
-        if (colIdx != -1 && colIdx < cmd.length() - 1) {
-            unsigned long code = strtoul(cmd.substring(colIdx + 1).c_str(), NULL, 0);
-            RfTxResult res = rfSubsystem.transmitCode(code, 10);
+        int prefixLen = cmd.startsWith("CMD:") ? 12 : 8;
+        String args = cmd.substring(prefixLen);
+        args.trim();
+        if (args.length() > 0) {
+            int sep = args.indexOf(':');
+            unsigned long code = 0;
+            unsigned int delayUs = RF_PULSE_LENGTH;
+            if (sep != -1) {
+                code = strtoul(args.substring(0, sep).c_str(), NULL, 0);
+                delayUs = (unsigned int)args.substring(sep + 1).toInt();
+            } else {
+                code = strtoul(args.c_str(), NULL, 0);
+            }
+            RfTxResult res = rfSubsystem.transmitCode(code, 15, delayUs);
             Serial.printf("RESP:{\"status\":\"%s\",\"rf_sent\":%lu,\"hex\":\"0x%lX\",\"tx_ok\":%s,\"tx_state\":%d,\"rx_restored\":%s}\n",
                           res.tx_ok ? "ok" : "error",
                           code, code,

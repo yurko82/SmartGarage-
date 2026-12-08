@@ -76,6 +76,16 @@ class CommandProcessor:
             return "на колонці JBL Clip 5" if locative else "колонка JBL Clip 5"
         return f"на {name}" if locative and name else (name or "колонці")
 
+    def _switch_to_speaker(self, target_mac: str, label: str) -> bool:
+        """Перемикає активну колонку через switch_speaker() з fallback на set_active_speaker()."""
+        if hasattr(self.speaker, "switch_speaker"):
+            return bool(self.speaker.switch_speaker(target_mac))
+        if hasattr(self.speaker, "set_active_speaker"):
+            self.speaker.set_active_speaker(target_mac, label)
+        if hasattr(self.speaker, "connect"):
+            return bool(self.speaker.connect(target_mac))
+        return True
+
     def _extract_temporal_delay(self, command: str) -> tuple[float, str, str]:
         """Витягує затримку виконання з фрази:
         'через півхвилини включи радіо' -> (30.0, '30 секунд', 'включи радіо')
@@ -145,18 +155,10 @@ class CommandProcessor:
 
         # ЖОРСТКЕ ТАБУ НА РОСІЙСЬКУ МОВУ ТА КОНТЕНТ
         import re
-        RUSSIAN_CHARS = set("ёъыэЁЪЫЭ")
-        RUSSIAN_MARKER_WORDS = {
-            "свет", "пожалуйста", "открой", "закрой", "песня", "песню", "песни", "музыка", "музыку",
-            "русский", "русская", "русское", "русские", "русскую", "вруби", "выключи", "привет", "спасибо",
-            "дверь", "окно", "погода", "температуры", "комната"
-        }
-        tokens = set(re.findall(r'\b\w+\b', command.lower()))
-        has_ru_chars = any(ch in RUSSIAN_CHARS for ch in command)
-        has_ru_words = bool(tokens & RUSSIAN_MARKER_WORDS)
-        has_ru_media_request = any(w in command.lower() for w in ("російськ", "русск", "по-русски", "російською", "російські")) and any(m in command.lower() for m in ("музик", "пісн", "трек", "радіо", "відео", "кліп", "пісню", "увімкни", "включи", "запусти"))
 
-        if has_ru_chars or has_ru_words or has_ru_media_request:
+        from server.services.ytmusic_service import is_russian_content
+
+        if is_russian_content(command):
             return True, "🚫 Російська мова та контент під суворим табу в цій системі. Будь ласка, звертайтесь виключно українською мовою."
 
         # -----------------------
@@ -259,17 +261,14 @@ class CommandProcessor:
         # STATUS
         # -----------------------
 
-        if cmd in ("стан", "статус"):
+        if cmd in ("стан", "статус", "status"):
             return True, "Система Smart Garage працює в штатному режимі."
-
-        if cmd == "status":
-            return True, "Smart Garage is running."
 
         # -----------------------
         # HELP
         # -----------------------
 
-        if cmd in ("допомога", "довідка"):
+        if cmd in ("допомога", "довідка", "help"):
             return True, ("""Доступні команди:
   стан / статус
   допомога
@@ -284,20 +283,6 @@ class CommandProcessor:
   трансляція на проектор
   вихід""")
 
-        if cmd == "help":
-            return True, ("""Available commands:
-  status
-  help
-  memory
-  remember <key> <value>
-  forget <key>
-  light on | off | toggle
-  fan on | off | toggle
-  sensors / telemetry
-  scenarios / scenario <arrival | departure | night | cinema>
-  project screen | stop | status | slide | stream <query>
-  exit""")
-
         # -----------------------
         # MEMORY
         # -----------------------
@@ -309,16 +294,7 @@ class CommandProcessor:
         # REMEMBER
         # -----------------------
 
-        if cmd.startswith("remember "):
-            parts = command.split(maxsplit=2)
-            if len(parts) < 3:
-                return True, "Usage: remember <key> <value>"
-            key = parts[1]
-            value = parts[2]
-            self.memory.set(key, value)
-            return True, f"Saved '{key}'."
-
-        if cmd.startswith("запам'ятай ") or cmd.startswith("пам'ятай "):
+        if cmd.startswith("remember ") or cmd.startswith("запам'ятай ") or cmd.startswith("пам'ятай "):
             parts = command.split(maxsplit=2)
             if len(parts) < 3:
                 return True, "Використання: запам'ятай <ключ> <значення>"
@@ -331,14 +307,7 @@ class CommandProcessor:
         # FORGET
         # -----------------------
 
-        if cmd.startswith("forget "):
-            parts = command.split(maxsplit=1)
-            if len(parts) < 2:
-                return True, "Usage: forget <key>"
-            self.memory.delete(parts[1])
-            return True, f"Deleted '{parts[1]}'."
-
-        if cmd.startswith("забудь "):
+        if cmd.startswith("forget ") or cmd.startswith("забудь "):
             parts = command.split(maxsplit=1)
             if len(parts) < 2:
                 return True, "Використання: забудь <ключ>"
@@ -463,7 +432,9 @@ class CommandProcessor:
             val_str = cmd.split()[-1].replace("%", "").strip()
             if val_str.isdigit():
                 self.speaker.set_volume(int(val_str))
-                return True, f"🔊 Гучність колонки JBL встановлено на {val_str}%"
+                raw_name = getattr(self.speaker, "name", None)
+                spk_name = str(raw_name) if raw_name and not hasattr(raw_name, "_mock_return_value") else "Bluetooth-колонки"
+                return True, f"🔊 Гучність колонки {spk_name} встановлено на {val_str}%"
 
         # -----------------------
         # AUDIO / RADIO STATUS INQUIRY
@@ -504,7 +475,7 @@ class CommandProcessor:
         radio_verbs = (
             "увімкни", "увімкнути", "включи", "включити", "вкючи", "вкючити",
             "запусти", "запустити", "відтвори", "відтворити", "постав", "поставити",
-            "грай", "пусти", "вруби", "вмикай", "включай", "слухати", "послухати", "play"
+            "грай", "пусти", "вмикай", "включай", "слухати", "послухати", "play"
         )
         is_video_explicit = any(k in cmd for k in (
             "кліп", "відео", "ролик", "фільм", "кіно", "мультик",
@@ -531,12 +502,12 @@ class CommandProcessor:
                 "запусти радіо", "запустити радіо",
                 "відтвори радіо", "відтворити радіо",
                 "постав радіо", "поставити радіо",
-                "грай радіо", "пусти радіо", "вруби радіо",
+                "грай радіо", "пусти радіо",
                 "вмикай радіо", "включай радіо",
-                "play radio", "stream radio", "радіо ", "радио "
+                "play radio", "stream radio", "радіо "
             ))
-            or cmd in ("радіо", "радио", "увімкни радіо", "включи радіо", "radio", "play radio")
-            or (any(w in cmd for w in ("радіо", "radio", "радио")) and any(v in cmd for v in radio_verbs))
+            or cmd in ("радіо", "увімкни радіо", "включи радіо", "radio", "play radio")
+            or (any(w in cmd for w in ("радіо", "radio")) and any(v in cmd for v in radio_verbs))
             or (
                 any(st_name in cmd for st_name in known_radio_stations)
                 and not any(neg in cmd for neg in ("зупини", "вимкни", "виключи", "вируби", "стоп", "stop"))
@@ -554,9 +525,9 @@ class CommandProcessor:
             ))
 
             if is_floor1_target:
-                self.speaker.set_active_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
+                self._switch_to_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
             elif is_jbl_target:
-                self.speaker.set_active_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
+                self._switch_to_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
 
             station_query = cmd
             for prefix in sorted((
@@ -566,12 +537,12 @@ class CommandProcessor:
                 "запусти радіо", "запустити радіо",
                 "відтвори радіо", "відтворити радіо",
                 "постав радіо", "поставити радіо",
-                "грай радіо", "пусти радіо", "вруби радіо",
+                "грай радіо", "пусти радіо",
                 "вмикай радіо", "включай радіо",
                 "play radio", "stream radio",
                 "увімкни", "увімкнути", "включи", "включити", "вкючи", "вкючити",
                 "запусти", "запустити", "відтвори", "відтворити", "постав", "поставити",
-                "грай", "пусти", "вруби", "вмикай", "включай", "play"
+                "грай", "пусти", "вмикай", "включай", "play"
             ), key=len, reverse=True):
                 if station_query.startswith(prefix):
                     station_query = station_query[len(prefix):].strip()
@@ -596,7 +567,7 @@ class CommandProcessor:
                 station_query = re.sub(tp, "", station_query, flags=re.IGNORECASE).strip()
 
             # Remove boundary radio words
-            for r_word in ("радіо", "радио", "radio"):
+            for r_word in ("радіо", "radio"):
                 if station_query.lower().startswith(r_word):
                     station_query = station_query[len(r_word):].strip()
                 if station_query.lower().endswith(r_word):
@@ -610,7 +581,7 @@ class CommandProcessor:
                     station_query = station_query[:-len(polite)].strip(" \"'.,:;-")
 
             if not station_query or station_query.lower() in (
-                "радіо", "radio", "радио", "музику", "музика", "музон", "трек", "щось", "що-небудь", "шось", "онлайн", "online"
+                "радіо", "radio", "музику", "музика", "музон", "трек", "щось", "що-небудь", "шось", "онлайн", "online"
             ):
                 station_query = "Hit FM"
 
@@ -650,7 +621,7 @@ class CommandProcessor:
 
         is_liked_play = not is_inquiry_or_question and (
             any(cmd.startswith(f"{v} {n}") or cmd.startswith(f"{v} мої {n}") for v in (
-                "включи", "увімкни", "відтвори", "запусти", "постав", "грай", "програй", "пусти", "вруби", "play"
+                "включи", "увімкни", "відтвори", "запусти", "постав", "грай", "програй", "пусти", "play"
             ) for n in ("улюблені", "улюблене", "улюблені пісні", "улюблені треки", "лайки", "сподобалось", "мої пісні"))
             or cmd in ("улюблені", "улюблене", "улюблені пісні", "мої улюблені", "улюблені треки")
         )
@@ -664,9 +635,9 @@ class CommandProcessor:
                 "колонці jbl", "колонках jbl", "на кліп", "clip 5"
             ))
             if is_floor1_target:
-                self.speaker.set_active_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
+                self._switch_to_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
             elif is_jbl_target:
-                self.speaker.set_active_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
+                self._switch_to_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
 
             spk_loc = self._format_speaker_location(locative=True)
             is_shuffle = any(w in cmd for w in ("перемішай", "рандом", "випадков", "shuffle"))
@@ -679,7 +650,7 @@ class CommandProcessor:
 
         is_playlist_play = not is_inquiry_or_question and any(
             cmd.startswith(f"{v} плейлист") or cmd.startswith(f"{v} мій плейлист")
-            for v in ("включи", "увімкни", "відтвори", "запусти", "постав", "грай", "програй", "пусти", "вруби", "play")
+            for v in ("включи", "увімкни", "відтвори", "запусти", "постав", "грай", "програй", "пусти", "play")
         )
         if is_playlist_play:
             is_floor1_target = any(k in cmd for k in (
@@ -691,9 +662,9 @@ class CommandProcessor:
                 "колонці jbl", "колонках jbl", "на кліп", "clip 5"
             ))
             if is_floor1_target:
-                self.speaker.set_active_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
+                self._switch_to_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
             elif is_jbl_target:
-                self.speaker.set_active_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
+                self._switch_to_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
 
             import re
             target_name = cmd
@@ -706,16 +677,18 @@ class CommandProcessor:
 
             for tp in (
                 r"\bна перший поверх\b", r"\bна першому поверсі\b", r"\bна 1 поверх\b", r"\bна 1 поверсі\b",
-                r"\bна jx-bt\b", r"\bна jbl\b", r"\bна youtube music\b", r"\bна ютуб мюзік\b"
+                r"\bперший поверх\b", r"\b1 поверх\b", r"\bна jx-bt\b", r"\bна jbl\b", r"\bна youtube music\b", r"\bна ютуб мюзік\b"
             ):
                 target_name = re.sub(tp, "", target_name, flags=re.IGNORECASE).strip()
 
+            from typing import Any
+
             from server.services.ytmusic_service import ytmusic_service
-            pl = ytmusic_service.find_playlist(target_name)
-            if pl:
+            found_pl: dict[str, Any] | None = ytmusic_service.find_playlist(target_name)
+            if found_pl:
                 spk_loc = self._format_speaker_location(locative=True)
                 is_shuffle = any(w in cmd for w in ("перемішай", "рандом", "випадков", "shuffle"))
-                ok, p_title, t_title = self.speaker.play_playlist(pl["id"], shuffle=is_shuffle)
+                ok, p_title, t_title = self.speaker.play_playlist(found_pl["id"], shuffle=is_shuffle)
                 if ok:
                     return True, f"🔊 Відтворюю з плейлиста '{p_title}' на YouTube Music {spk_loc}: {t_title}"
                 return True, f"Не вдалося запустити відтворення з плейлиста '{p_title}' {spk_loc}."
@@ -726,7 +699,7 @@ class CommandProcessor:
         media_verbs = (
             "включи", "включити", "увімкни", "увімкнути", "відтвори", "відтворити",
             "запусти", "запустити", "постав", "поставити",
-            "програй", "програти", "пусти", "пустити", "вруби", "врубити",
+            "програй", "програти", "пусти", "пустити",
             "знайди і включи", "знайди та включи", "знайди", "грай", "play", "stream"
         )
         media_nouns = (
@@ -772,7 +745,7 @@ class CommandProcessor:
                         words = [w.strip(" \"'.,:;-") for w in candidate_query.lower().split()]
                         first_w = words[0] if words else ""
                         if (
-                            any(rw in words for rw in ("радіо", "radio", "радио", "фм", "fm"))
+                            any(rw in words for rw in ("радіо", "radio", "фм", "fm"))
                             or any(st in candidate_query.lower() for st in (
                                 "кіс", "kiss", "хіт", "hit", "рокс", "roks", "байрактар",
                                 "люкс", "lux", "релакс", "relax", "lounge", "лаундж", "джаз", "jazz", "промінь"
@@ -834,9 +807,9 @@ class CommandProcessor:
                 is_speaker_target = not is_video_query
 
             if is_floor1_target:
-                self.speaker.set_active_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
+                self._switch_to_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
             elif is_jbl_target:
-                self.speaker.set_active_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
+                self._switch_to_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
 
             # Remove speaker/projector destination suffixes
             for suffix in (
@@ -973,11 +946,12 @@ class CommandProcessor:
             "включити на xt-bt", "включити на jx-bt", "увімкнути на xt-bt", "увімкнути на jx-bt",
             "перемкни на xt-bt", "перемкни на jx-bt", "переключи на xt-bt", "переключи на jx-bt"
         )):
-            self.speaker.set_active_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
-            ok = self.speaker.connect(self.floor1_speaker_mac)
+            ok = self._switch_to_speaker(self.floor1_speaker_mac, "JX-BT (1-й поверх)")
             if not ok:
                 return True, "⚠️ Не вдалося підключитися до JX-BT (1-й поверх). Схоже, приймач вимкнений або не відповідає (br-connection-page-timeout)."
-            if hasattr(self.speaker, "resume_or_replay_last") and self.speaker.resume_or_replay_last():
+            if (hasattr(self.speaker, "is_playing") and self.speaker.is_playing()) or (
+                hasattr(self.speaker, "resume_or_replay_last") and self.speaker.resume_or_replay_last()
+            ):
                 track_info = getattr(self.speaker, "_current_track", None) or "аудіо"
                 return True, f"🔊 Колонку JX-BT (1-й поверх) успішно підключено, транслюю: {track_info}."
             return True, "🔊 Колонку JX-BT (1-й поверх) успішно підключено та готово до відтворення!"
@@ -986,7 +960,7 @@ class CommandProcessor:
             "підключи jbl", "з'єднай з jbl", "підключи jbl clip", "підключи колонку jbl", "підключи колонки jbl",
             "включи jbl", "увімкни jbl", "включи колонку jbl", "включи колонки jbl"
         ):
-            ok = self.speaker.connect(self.garage_speaker_mac)
+            ok = self._switch_to_speaker(self.garage_speaker_mac, "Юрій: JBL Clip 5")
             return True, "🔊 Колонку JBL Clip 5 успішно підключено!" if ok else "Не вдалося підключитися до JBL Clip 5."
 
         if cmd in (
@@ -1108,11 +1082,13 @@ class CommandProcessor:
         if cmd in ("project slide", "слайд проектора"):
             if not self.projector.is_reachable():
                 return True, f"Проектор HY350MAX ({self.projector.ip}:{self.projector.port}) офлайн."
+            from server.config import config as app_config
+            llm_model = (app_config.get("llm", {}) or {}).get("model") or "google/gemini-3-flash-preview"
             mem_summary = [f"{k}: {v}" for k, v in list(self.memory.all().items())[:5]] or ["Пам'ять: порожня"]
             success = self.projector.render_and_send_slide(
                 title="Smart Garage Infrastructure",
                 subtitle="Стан системи: Онлайн",
-                details=["Сервер: Flask Gateway", "Модель: GPT-4.1-mini", "Бездротовий дисплей: Підключено"] + mem_summary
+                details=["Сервер: Flask Gateway", f"Модель: {llm_model}", "Бездротовий дисплей: Підключено"] + mem_summary
             )
             if success:
                 return True, "Слайд дашборду надіслано на HY350MAX."

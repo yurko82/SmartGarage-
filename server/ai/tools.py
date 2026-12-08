@@ -714,8 +714,8 @@ class ToolDispatcher:
 
         try:
             if tool_name == "control_device":
-                device = arguments.get("device")
-                action = arguments.get("action")
+                device = str(arguments.get("device") or "")
+                action = str(arguments.get("action") or "")
                 delay = float(arguments.get("delay_seconds") or 0)
                 res = self._control_device(device, action, delay_seconds=delay, session_id=session_id)
 
@@ -744,9 +744,17 @@ class ToolDispatcher:
                 res = self._seek_music_track(position=pos, delta=delta)
 
             elif tool_name == "play_media":
-                query = arguments.get("query", "")
+                query = str(arguments.get("query", "") or "").strip()
+                from server.services.ytmusic_service import is_russian_content
                 if not query:
                     res = {"success": False, "error": "Порожній пошуковий запит"}
+                elif is_russian_content(query):
+                    res = {
+                        "success": False,
+                        "status": "blocked",
+                        "is_blocked": True,
+                        "error": "🚫 Російський контент під суворим табу в цій системі. Будь ласка, обирайте український або міжнародний контент."
+                    }
                 elif hasattr(self.garage, "projector") and self.garage.projector and self.garage.projector.is_reachable():
                     ok, _ = self.garage.projector.stream_online_video(query)
                     res = {
@@ -799,29 +807,32 @@ class ToolDispatcher:
                         res = {"success": False, "error": f"Невідома дія: {action}"}
 
             elif tool_name == "run_scenario":
-                scenario = arguments.get("scenario")
+                scenario = str(arguments.get("scenario") or "")
                 res = self._run_scenario(scenario)
 
             elif tool_name == "speaker_control":
                 action = arguments.get("action", "status")
-                target = str(arguments.get("speaker") or "jbl").lower()
+                raw_target = arguments.get("speaker")
+                target = str(raw_target or "").lower().strip()
                 if not hasattr(self.garage, "speaker") or not self.garage.speaker:
                     res = {"success": False, "error": "Контролер колонки недоступний"}
                 else:
-                    from server.devices_config import get_speaker_config
-                    spk_f1 = (get_speaker_config("floor1").get("mac") or "00:11:22:33:44:01").upper().strip()
-                    spk_gar = (get_speaker_config("garage").get("mac") or "00:11:22:33:44:02").upper().strip()
-                    if target in ("jx-bt", "jxbt", "xt-bt", "xtbt", "floor1", "1 поверх"):
-                        self.garage.speaker.set_active_speaker(spk_f1, "JX-BT (1-й поверх)")
-                    elif target in ("jbl", "garage", "гараж"):
-                        self.garage.speaker.set_active_speaker(spk_gar, "Юрій: JBL Clip 5")
-
-                    spk_name = self.garage.speaker.name or "Колонку"
                     if action == "connect":
-                        ok = self.garage.speaker.connect()
+                        if target:
+                            ok = self._switch_speaker_target(target)
+                        else:
+                            ok = bool(self.garage.speaker.connect())
+                        raw_name = getattr(self.garage.speaker, "name", None)
+                        spk_name = str(raw_name) if raw_name and not hasattr(raw_name, "_mock_return_value") else "Колонку"
                         res = {"success": ok, "message": f"{spk_name} підключено" if ok else f"Не вдалося підключити {spk_name}"}
                     elif action == "disconnect":
-                        ok = self.garage.speaker.disconnect()
+                        if target:
+                            target_mac, target_label = self._resolve_speaker_target(target)
+                            if target_mac and target_mac != getattr(self.garage.speaker, "mac", ""):
+                                self.garage.speaker.set_active_speaker(target_mac, target_label)
+                        raw_name = getattr(self.garage.speaker, "name", None)
+                        spk_name = str(raw_name) if raw_name and not hasattr(raw_name, "_mock_return_value") else "Колонку"
+                        ok = bool(self.garage.speaker.disconnect())
                         res = {"success": ok, "message": f"{spk_name} відключено"}
                     else:
                         st = self.garage.speaker.get_status()
@@ -1129,8 +1140,19 @@ class ToolDispatcher:
                 "message": f"⏳ Заплановано: увімкнути радіо '{station}' через {t_desc.strip()}."
             }
 
-        initial_st = station
         st_name = (station or "Hit FM").strip()
+
+        from server.services.radio_service import is_russian_station, radio_service
+        from server.services.ytmusic_service import is_russian_content
+        if is_russian_content(st_name):
+            return {
+                "success": False,
+                "status": "blocked",
+                "is_blocked": True,
+                "error": "🚫 Російські радіостанції та контент під суворим табу в цій системі. Будь ласка, обирайте українські або міжнародні станції.",
+                "station": st_name
+            }
+
         if not hasattr(self.garage, "speaker") or not self.garage.speaker:
             return {
                 "success": False,
@@ -1139,18 +1161,10 @@ class ToolDispatcher:
                 "station": st_name
             }
 
-        from server.devices_config import get_speaker_config
-        from server.services.radio_service import radio_service
-        spk_f1 = (get_speaker_config("floor1").get("mac") or "00:11:22:33:44:01").upper().strip()
-        spk_gar = (get_speaker_config("garage").get("mac") or "00:11:22:33:44:02").upper().strip()
-        if speaker_target in ("jx-bt", "jxbt", "floor1", "1 поверх"):
-            self.garage.speaker.set_active_speaker(spk_f1, "JX-BT (1-й поверх)")
-        elif speaker_target in ("jbl", "garage", "гараж"):
-            self.garage.speaker.set_active_speaker(spk_gar, "Юрій: JBL Clip 5")
-
+        switched = self._switch_speaker_target(speaker_target)
         raw_name = getattr(self.garage.speaker, "name", None)
         spk_name = str(raw_name) if raw_name and not hasattr(raw_name, "_mock_return_value") else "Bluetooth-колонка"
-        if hasattr(self.garage.speaker, "is_connected") and not self.garage.speaker.is_connected():
+        if not switched or (hasattr(self.garage.speaker, "is_connected") and not self.garage.speaker.is_connected()):
             return {
                 "success": False,
                 "status": "device_unavailable",
@@ -1159,9 +1173,9 @@ class ToolDispatcher:
                 "station": st_name
             }
 
-        stations = radio_service.search_stations(st_name, limit=3)
+        stations = [s for s in radio_service.search_stations(st_name, limit=3) if not is_russian_station(s)]
         if not stations:
-            stations = radio_service.get_top_stations(limit=5)
+            stations = [s for s in radio_service.get_top_stations(limit=5) if not is_russian_station(s)]
 
         if stations:
             st = stations[0]
@@ -1190,6 +1204,38 @@ class ToolDispatcher:
             "error": f"Радіостанцію '{st_name}' не знайдено."
         }
 
+    def _resolve_speaker_target(self, speaker_target: str) -> tuple[str | None, str | None]:
+        """Повертає (mac, label) для цільової колонки або (None, None)."""
+        target = (speaker_target or "").lower().strip()
+        if not target:
+            return None, None
+        from server.devices_config import get_speaker_config
+        if target in ("jx-bt", "jxbt", "xt-bt", "xtbt", "floor1", "1 поверх", "1-й поверх"):
+            cfg = get_speaker_config("floor1")
+            mac = (cfg.get("mac") or "00:11:22:33:44:01").upper().strip()
+            label = cfg.get("name") or "JX-BT (1-й поверх)"
+            return mac, label
+        if target in ("jbl", "garage", "гараж"):
+            cfg = get_speaker_config("garage")
+            mac = (cfg.get("mac") or "00:11:22:33:44:02").upper().strip()
+            label = cfg.get("name") or "Юрій: JBL Clip 5"
+            return mac, label
+        return None, None
+
+    def _switch_speaker_target(self, speaker_target: str) -> bool:
+        """Перемикає активну колонку через switch_speaker() при явному виборі."""
+        target_mac, target_label = self._resolve_speaker_target(speaker_target)
+        if not target_mac:
+            return True
+        spk = self.garage.speaker
+        if hasattr(spk, "switch_speaker"):
+            return bool(spk.switch_speaker(target_mac))
+        if hasattr(spk, "set_active_speaker"):
+            spk.set_active_speaker(target_mac, target_label)
+        if hasattr(spk, "connect"):
+            return bool(spk.connect(target_mac))
+        return True
+
     def _play_song(self, query: str, speaker_target: str = "") -> dict[str, Any]:
         initial_q = query
         q = (query or "").strip()
@@ -1212,6 +1258,18 @@ class ToolDispatcher:
         else:
             resolved_query = q
 
+        # ЖОРСТКЕ ТАБУ НА РОСІЙСЬКУ МУЗИКУ ТА КОНТЕНТ
+        from server.services.ytmusic_service import is_russian_content
+        if is_russian_content(resolved_query):
+            return {
+                "success": False,
+                "status": "blocked",
+                "is_blocked": True,
+                "error": "🚫 Російська музика та контент під суворим табу в цій системі. Будь ласка, обирайте українські треки.",
+                "query": resolved_query,
+                "initial_query": initial_q
+            }
+
         if not hasattr(self.garage, "speaker") or not self.garage.speaker:
             return {
                 "success": False,
@@ -1221,31 +1279,11 @@ class ToolDispatcher:
                 "initial_query": initial_q
             }
 
-        from server.devices_config import get_speaker_config
-        spk_f1 = (get_speaker_config("floor1").get("mac") or "00:11:22:33:44:01").upper().strip()
-        spk_gar = (get_speaker_config("garage").get("mac") or "00:11:22:33:44:02").upper().strip()
-        if speaker_target in ("jx-bt", "jxbt", "floor1", "1 поверх"):
-            self.garage.speaker.set_active_speaker(spk_f1, "JX-BT (1-й поверх)")
-        elif speaker_target in ("jbl", "garage", "гараж"):
-            self.garage.speaker.set_active_speaker(spk_gar, "Юрій: JBL Clip 5")
-
+        switched = self._switch_speaker_target(speaker_target)
         raw_name = getattr(self.garage.speaker, "name", None)
         spk_name = str(raw_name) if raw_name and not hasattr(raw_name, "_mock_return_value") else "Bluetooth-колонка"
 
-        # ЖОРСТКЕ ТАБУ НА РОСІЙСЬКУ МУЗИКУ ТА КОНТЕНТ
-        RUSSIAN_CHARS = set("ёъыэЁЪЫЭ")
-        if any(ch in RUSSIAN_CHARS for ch in resolved_query) or any(w in resolved_query.lower() for w in ("російськ", "русск", "по-русски", "російською")):
-            return {
-                "success": False,
-                "status": "blocked",
-                "is_blocked": True,
-                "error": "🚫 Російська музика та контент під суворим табу в цій системі. Будь ласка, обирайте українські треки.",
-                "speaker": spk_name,
-                "query": resolved_query,
-                "initial_query": initial_q
-            }
-
-        if hasattr(self.garage.speaker, "is_connected") and not self.garage.speaker.is_connected():
+        if not switched or (hasattr(self.garage.speaker, "is_connected") and not self.garage.speaker.is_connected()):
             return {
                 "success": False,
                 "status": "device_unavailable",
@@ -1283,16 +1321,27 @@ class ToolDispatcher:
             }
 
     def _play_user_playlist(self, playlist_name: str, speaker_target: str = "", shuffle: bool = False) -> dict[str, Any]:
+        from server.services.ytmusic_service import is_russian_content
+        if is_russian_content(playlist_name):
+            return {
+                "success": False,
+                "status": "blocked",
+                "is_blocked": True,
+                "error": "🚫 Російська музика та контент під суворим табу в цій системі. Будь ласка, обирайте українські треки."
+            }
+
         if not hasattr(self.garage, "speaker") or not self.garage.speaker:
             return {"success": False, "error": "Контролер колонки недоступний"}
 
-        from server.devices_config import get_speaker_config
-        spk_f1 = (get_speaker_config("floor1").get("mac") or "00:11:22:33:44:01").upper().strip()
-        spk_gar = (get_speaker_config("garage").get("mac") or "00:11:22:33:44:02").upper().strip()
-        if speaker_target in ("jx-bt", "jxbt", "floor1", "1 поверх"):
-            self.garage.speaker.set_active_speaker(spk_f1, "JX-BT (1-й поверх)")
-        elif speaker_target in ("jbl", "garage", "гараж"):
-            self.garage.speaker.set_active_speaker(spk_gar, "Юрій: JBL Clip 5")
+        switched = self._switch_speaker_target(speaker_target)
+        raw_name = getattr(self.garage.speaker, "name", None)
+        spk_name = str(raw_name) if raw_name and not hasattr(raw_name, "_mock_return_value") else "Bluetooth-колонці"
+        if not switched or (hasattr(self.garage.speaker, "is_connected") and not self.garage.speaker.is_connected()):
+            return {
+                "success": False,
+                "status": "device_unavailable",
+                "error": f"⚠️ Не вдалося відтворити плейлист: колонка {spk_name} не підключена по Bluetooth або вимкнена."
+            }
 
         # Stop projector video if active
         if hasattr(self.garage, "projector") and self.garage.projector:
@@ -1302,7 +1351,6 @@ class ToolDispatcher:
                 pass
 
         ok, p_title, t_title = self.garage.speaker.play_playlist(playlist_name, shuffle=shuffle)
-        spk_name = self.garage.speaker.name or "Bluetooth-колонці"
         if ok:
             return {"success": True, "message": f"🔊 Відтворюю з '{p_title}' на YouTube Music ({spk_name}): {t_title}"}
         return {"success": False, "error": f"Не вдалося знайти або відтворити плейлист '{playlist_name}' на {spk_name}"}

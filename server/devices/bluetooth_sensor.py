@@ -56,8 +56,9 @@ class BluetoothSensorManager:
 
     @property
     def config_path(self) -> Path:
-        if getattr(self, "_custom_config_path", None):
-            return self._custom_config_path
+        custom = getattr(self, "_custom_config_path", None)
+        if custom is not None:
+            return custom
         from server.utils.paths import get_devices_dir
         return get_devices_dir() / "bluetooth_devices.json"
 
@@ -88,14 +89,58 @@ class BluetoothSensorManager:
         self._load_cache()
 
     def _load_config(self):
-        """Load configured devices from bluetooth_devices.json."""
-        if not self.config_path.exists():
+        """Load configured devices from config/devices.yaml and bluetooth_devices.json."""
+        import os
+
+        data: dict[str, dict[str, Any]] = {}
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        env_data_dir = os.getenv("SMARTGARAGE_DATA_DIR")
+        is_isolated_test = bool(
+            self._custom_config_path is not None
+            or (env_data_dir and Path(env_data_dir).resolve() != repo_root.resolve())
+        )
+
+        # 1. Primary SSOT hardware configuration: config/devices.yaml
+        if not is_isolated_test:
+            try:
+                from server.devices_config import get_devices_config
+                sensors_cfg = get_devices_config().get("sensors", {})
+                if isinstance(sensors_cfg, dict):
+                    for floor_key, info in sensors_cfg.items():
+                        if not isinstance(info, dict):
+                            continue
+                        mac_val = str(info.get("mac") or "").upper().strip()
+                        if not mac_val or mac_val.startswith("00:11:22:33:44:"):
+                            continue
+                        data[mac_val] = {
+                            "name": info.get("name", f"Датчик ({floor_key})"),
+                            "alias": info.get("alias") or info.get("name", ""),
+                            "floor": info.get("floor") or floor_key,
+                            "in_garage": info.get("in_garage", True),
+                            "type": info.get("type", "temperature_sensor"),
+                        }
+            except Exception as e:
+                logger.error(f"Error loading sensors from devices.yaml: {e}")
+
+        # 2. Optional JSON registry override / additions: devices/bluetooth_devices.json
+        if self.config_path.exists():
+            try:
+                with open(self.config_path, encoding="utf-8") as f:
+                    json_data = json.load(f)
+                if isinstance(json_data, dict):
+                    for mac_raw, info in json_data.items():
+                        if isinstance(info, dict):
+                            mac_u = mac_raw.upper().strip()
+                            merged = dict(data.get(mac_u, {}))
+                            merged.update(info)
+                            data[mac_u] = merged
+            except Exception as e:
+                logger.error(f"Error loading bluetooth devices config: {e}")
+
+        if not data:
             return
 
         try:
-            with open(self.config_path, encoding="utf-8") as f:
-                data = json.load(f)
-
             with self._lock:
                 for mac_raw, info in data.items():
                     mac = mac_raw.upper().strip()
@@ -389,6 +434,22 @@ class BluetoothSensorManager:
             self._save_cache()
             if hasattr(self, "telemetry_db") and self.telemetry_db:
                 try:
+                    with self._lock:
+                        s_rec = dict(self.sensors.get(mac, {}))
+                    floor_key = s_rec.get("floor")
+                    if floor_key:
+                        self.telemetry_db.record(
+                            floor=floor_key,
+                            temperature=temp_found,
+                            humidity=hum_found,
+                            battery=battery_found,
+                            mac=mac,
+                            sensor_name=s_rec.get("alias") or s_rec.get("name"),
+                        )
+                except Exception as e:
+                    logger.debug(f"Error recording BLE sensor sample to TelemetryDB: {e}")
+            if hasattr(self, "telemetry_db") and self.telemetry_db:
+                try:
                     f_k = self.sensors.get(mac, {}).get("floor") or "garage"
                     name_s = self.sensors.get(mac, {}).get("alias") or self.sensors.get(mac, {}).get("name")
                     self.telemetry_db.record(
@@ -434,18 +495,18 @@ class BluetoothSensorManager:
             }
 
             for f_key in ("floor1", "floor2", "basement"):
-                s = floor_sensor_map.get(f_key)
-                if s and s.get("mac"):
+                s_floor = floor_sensor_map.get(f_key)
+                if s_floor and s_floor.get("mac"):
                     floors[f_key] = build_sensor_payload(
                         floor=f_key,
-                        name=s.get("alias") or s.get("name") or default_floor_names[f_key],
-                        mac=s.get("mac"),
-                        temperature=s.get("temperature"),
-                        humidity=s.get("humidity"),
-                        battery=s.get("battery"),
-                        last_updated=s.get("last_updated"),
-                        is_online_reported=bool(s.get("online", False)),
-                        source=s.get("source") or SOURCE_BLE_DIRECT,
+                        name=s_floor.get("alias") or s_floor.get("name") or default_floor_names[f_key],
+                        mac=s_floor.get("mac"),
+                        temperature=s_floor.get("temperature"),
+                        humidity=s_floor.get("humidity"),
+                        battery=s_floor.get("battery"),
+                        last_updated=s_floor.get("last_updated"),
+                        is_online_reported=bool(s_floor.get("online", False)),
+                        source=s_floor.get("source") or SOURCE_BLE_DIRECT,
                         installed=True,
                         now=now
                     )

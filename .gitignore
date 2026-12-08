@@ -38,3 +38,12 @@ config/devices.yaml
 data/
 esp32/src/secrets.h
 !esp32/src/secrets.h.example
+esp32/include/secrets.h
+
+# Temporary teamwork run logs (permanent squad lives in .agents/plugins/ and .agents/board/)
+.agents/teamwork/
+.agents/board/live_events.jsonl
+.agents/board/.live_events.lock
+
+
+

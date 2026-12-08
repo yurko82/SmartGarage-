@@ -129,6 +129,17 @@ class PipeWireAudioCapture:
             logger.debug("Переповнення аудіобуфера (пропущено).")
         return data.flatten()
 
+    def set_muted(self, muted: bool) -> None:
+        """Тимчасове приглушення або увімкнення мікрофона в PipeWire на час TTS."""
+        try:
+            subprocess.run(
+                ["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if muted else "0"],
+                capture_output=True,
+                timeout=1.5,
+            )
+        except Exception:
+            pass
+
     def close(self):
         """Закриття аудіопотоку."""
         if self.stream:
@@ -139,6 +150,11 @@ class PipeWireAudioCapture:
                 pass
             self.stream = None
             logger.info("Аудіопотік зупинено.")
+
+
+FORBIDDEN_FALLBACK_PINS = {"7777", "0000", "1234", "1111", "admin", "password", "default"}
+DEFAULT_API_PORT = 5000
+DEFAULT_API_URL = f"http://127.0.0.1:{DEFAULT_API_PORT}/api/voice/command"
 
 
 class VoiceService:
@@ -153,7 +169,7 @@ class VoiceService:
         wake_word_threshold: float = 0.55,
         whisper_model: str = "base",
         whisper_lang: str = "uk",
-        api_url: str = "http://127.0.0.1:5000/api/voice/command",
+        api_url: str = DEFAULT_API_URL,
         max_record_sec: float = 8.0,
         silence_timeout_sec: float = 1.3,
         audio_capture: PipeWireAudioCapture | None = None,
@@ -245,42 +261,117 @@ class VoiceService:
     # Зворотна сумісність імені методу
     _record_speech_after_wakeword = record_speech_after_wakeword
 
+    @staticmethod
+    def _resolve_admin_pin() -> str | None:
+        """Отримання ADMIN_PIN без небезпечних захардкоджених значень (fail-closed)."""
+        pin = (os.getenv("ADMIN_PIN") or "").strip()
+        if not pin:
+            try:
+                from server.security.auth import get_expected_pin
+
+                pin = (get_expected_pin() or "").strip()
+            except Exception:
+                pin = ""
+        if not pin:
+            cfg = load_config()
+            cfg_pin = cfg.get("admin", {}).get("pin")
+            if cfg_pin is not None:
+                pin = str(cfg_pin).strip()
+
+        if not pin or pin in FORBIDDEN_FALLBACK_PINS or len(pin) < 4:
+            logger.error("ADMIN_PIN не задано або він небезпечний/слабкий — запит відхилено (fail-closed).")
+            return None
+        return pin
+
+    def _speak_sync(self, text: str) -> bool:
+        """Синхронне озвучення відповіді через VoiceSynthesizer або tts_manager."""
+        if not text or not text.strip():
+            return False
+        if self.synthesizer is not None:
+            if hasattr(self.synthesizer, "speak"):
+                try:
+                    return bool(self.synthesizer.speak(text))
+                except Exception as e:
+                    logger.warning(f"Помилка озвучення через VoiceSynthesizer.speak: {e}")
+            mgr = getattr(self.synthesizer, "manager", None)
+            if mgr is not None and hasattr(mgr, "speak_locally"):
+                try:
+                    mgr.speak_locally(text)
+                    return True
+                except Exception as e:
+                    logger.warning(f"Помилка озвучення через synthesizer.manager.speak_locally: {e}")
+        try:
+            from server.tts.manager import tts_manager
+
+            tts_manager.speak_locally(text)
+            return True
+        except Exception as e:
+            logger.warning(f"Не вдалося озвучити відповідь: {e}")
+            return False
+
+    async def _speak_reply(self, text: str) -> bool:
+        """Озвучує відповідь користувачеві з тимчасовим призупиненням/приглушенням захвату мікрофона."""
+        if not text or not text.strip():
+            return False
+        try:
+            self.audio.close()
+        except Exception:
+            pass
+        if hasattr(self.audio, "set_muted"):
+            try:
+                self.audio.set_muted(True)
+            except Exception:
+                pass
+        try:
+            return await asyncio.to_thread(self._speak_sync, text)
+        finally:
+            self._debounce_until = time.time() + 1.5
+            if hasattr(self.audio, "set_muted"):
+                try:
+                    self.audio.set_muted(False)
+                except Exception:
+                    pass
+
     async def dispatch_command(self, text: str) -> str | None:
-        """Відправка розпізнаної команди в чергу та на HTTP API."""
+        """Відправка розпізнаної команди на HTTP API (або в чергу при офлайн-збої без дублювання)."""
         if not text:
             return None
 
-        if self.queue:
+        response_text: str | None = None
+        http_succeeded = False
+        admin_pin = self._resolve_admin_pin()
+
+        if admin_pin and self.api_url:
+            try:
+                import aiohttp
+
+                headers = {
+                    "X-Admin-PIN": admin_pin,
+                    "Content-Type": "application/json",
+                }
+                async with aiohttp.ClientSession() as session:
+                    payload = {"command": text, "text": text, "source": "voice"}
+                    async with session.post(
+                        self.api_url,
+                        json=payload,
+                        headers=headers,
+                        timeout=aiohttp.ClientTimeout(total=6.0),
+                    ) as resp:
+                        if resp.status == 200:
+                            data = await resp.json()
+                            response_text = data.get("response") or "Виконано"
+                            http_succeeded = True
+                            logger.info(f"✅ Відповідь AI: «{response_text}»")
+                        else:
+                            logger.warning(f"Сервер повернув HTTP {resp.status} для команди.")
+            except Exception as e:
+                logger.warning(f"Не вдалося надіслати команду до {self.api_url}: {e}")
+
+        if not http_succeeded and self.queue and admin_pin:
             try:
                 await self.queue.put(text=text, source="voice", priority=1)
             except Exception as e:
                 logger.warning(f"Не вдалося додати в чергу: {e}")
-
-        response_text = None
-        try:
-            import aiohttp
-
-            admin_pin = os.getenv("ADMIN_PIN") or "7777"
-            headers = {
-                "X-Admin-PIN": admin_pin,
-                "Content-Type": "application/json",
-            }
-            async with aiohttp.ClientSession() as session:
-                payload = {"command": text, "text": text, "source": "voice"}
-                async with session.post(
-                    self.api_url,
-                    json=payload,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=6.0),
-                ) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        response_text = data.get("response") or "Виконано"
-                        logger.info(f"✅ Відповідь AI: «{response_text}»")
-                    else:
-                        logger.warning(f"Сервер повернув HTTP {resp.status} для команди.")
-        except Exception as e:
-            logger.warning(f"Не вдалося надіслати команду до {self.api_url}: {e}")
 
         return response_text
 
@@ -316,7 +407,9 @@ class VoiceService:
                         if len(speech_audio) > 0 and self.transcriber:
                             transcript = self.transcriber.transcribe(speech_audio)
                             if transcript:
-                                await self.dispatch_command(transcript)
+                                reply = await self.dispatch_command(transcript)
+                                if reply and reply.strip():
+                                    await self._speak_reply(reply)
 
                         self.detector.reset()
 
@@ -360,16 +453,19 @@ def main():
     parser.add_argument("--threshold", type=float, default=0.55, help="Поріг спрацьовування Wake Word")
     parser.add_argument("--whisper-model", type=str, default="base", help="Модель faster-whisper (tiny, base, small)")
     parser.add_argument("--lang", type=str, default="uk", help="Код мови Whisper (типово: uk)")
-    parser.add_argument("--api-url", type=str, default="http://127.0.0.1:5000/api/voice/command", help="Endpoint API")
+    parser.add_argument("--api-url", type=str, default=DEFAULT_API_URL, help="Endpoint API")
     args = parser.parse_args()
 
     cfg = load_config()
     voice_cfg = cfg.get("voice", {})
+    server_cfg = cfg.get("server", {})
+    port = int(os.getenv("SERVER_PORT") or server_cfg.get("port") or DEFAULT_API_PORT)
+    canonical_api_url = f"http://127.0.0.1:{port}/api/voice/command"
     wake_word = voice_cfg.get("wake_word", args.wake_word)
     threshold = float(voice_cfg.get("wake_word_threshold", args.threshold))
     whisper_model = voice_cfg.get("whisper_model", args.whisper_model)
     whisper_lang = voice_cfg.get("whisper_language", args.lang)
-    api_url = voice_cfg.get("api_endpoint", args.api_url)
+    api_url = voice_cfg.get("api_endpoint") or (args.api_url if args.api_url != DEFAULT_API_URL else canonical_api_url)
 
     service = VoiceService(
         wake_word=wake_word,

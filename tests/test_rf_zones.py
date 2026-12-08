@@ -210,11 +210,20 @@ class TestRfWebEndpoints(unittest.TestCase):
         post_data = {
             "code": 1234567,
             "zone": "basement_light",
-            "name": "Тестова кнопка підвал"
+            "name": "Тестова кнопка підвал",
+            "delay": 356,
+            "sync_relay": True
         }
         res_post = self.client.post("/api/rf/mappings", json=post_data, headers=self.auth_headers)
         self.assertEqual(res_post.status_code, 200)
         self.assertEqual(res_post.get_json()["action"], "off")
+        self.assertTrue(res_post.get_json()["relay_synced"])
+
+        res_relays = self.client.get("/api/rf/relays", headers=self.auth_headers)
+        relays_dict = res_relays.get_json()["relays"]
+        self.assertEqual(relays_dict["relay_basement_light"]["code_on"], 1234567)
+        self.assertEqual(relays_dict["relay_basement_light"]["code_off"], 1234567)
+        self.assertEqual(relays_dict["relay_basement_light"]["delay"], 356)
 
         res_del = self.client.delete("/api/rf/mappings/1234567", headers=self.auth_headers)
         self.assertEqual(res_del.status_code, 200)

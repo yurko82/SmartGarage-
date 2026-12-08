@@ -193,7 +193,8 @@ class TestVoiceService:
         assert isinstance(audio, np.ndarray)
         assert audio.dtype == np.float32
 
-    def test_dispatch_command_success(self):
+    def test_dispatch_command_success_no_duplicate_queue(self, monkeypatch):
+        monkeypatch.setenv("ADMIN_PIN", "9876")
         service = VoiceService(api_url="http://test-server/api/voice/command")
         service.queue = AsyncMock()
 
@@ -214,4 +215,72 @@ class TestVoiceService:
         with patch("aiohttp.ClientSession", return_value=mock_session_cls):
             reply = asyncio.run(service.dispatch_command("закрий гараж"))
             assert reply == "Гараж закрито"
-            service.queue.put.assert_awaited_once_with(text="закрий гараж", source="voice", priority=1)
+            service.queue.put.assert_not_awaited()
+
+    def test_dispatch_command_fallback_to_queue_when_http_fails(self, monkeypatch):
+        monkeypatch.setenv("ADMIN_PIN", "9876")
+        service = VoiceService(api_url="http://test-server/api/voice/command")
+        service.queue = AsyncMock()
+
+        with patch("aiohttp.ClientSession", side_effect=OSError("Connection refused")):
+            reply = asyncio.run(service.dispatch_command("увімкни світло"))
+            assert reply is None
+            service.queue.put.assert_awaited_once_with(text="увімкни світло", source="voice", priority=1)
+
+    def test_dispatch_command_fails_closed_without_valid_pin(self, monkeypatch):
+        monkeypatch.delenv("ADMIN_PIN", raising=False)
+        service = VoiceService(api_url="http://test-server/api/voice/command")
+        service.queue = AsyncMock()
+
+        with patch("server.voice.service.load_config", return_value={}), \
+             patch("server.security.auth.get_expected_pin", return_value=None), \
+             patch("aiohttp.ClientSession") as mock_client:
+            reply = asyncio.run(service.dispatch_command("увімкни світло"))
+            assert reply is None
+            mock_client.assert_not_called()
+            service.queue.put.assert_not_awaited()
+
+        monkeypatch.setenv("ADMIN_PIN", "7777")
+        with patch("aiohttp.ClientSession") as mock_client:
+            reply2 = asyncio.run(service.dispatch_command("увімкни світло"))
+            assert reply2 is None
+            mock_client.assert_not_called()
+
+    def test_run_loop_speaks_reply_and_mutes_capture(self, monkeypatch):
+        monkeypatch.setenv("ADMIN_PIN", "9876")
+        mock_capture = MagicMock()
+        mock_capture.stream = MagicMock(active=True)
+        loud_chunk = np.full(1280, 600, dtype=np.int16)
+        silent_chunk = np.zeros(1280, dtype=np.int16)
+        mock_capture.read_chunk.side_effect = [loud_chunk, loud_chunk, silent_chunk, silent_chunk]
+
+        mock_detector = MagicMock()
+        mock_detector.process_chunk.return_value = (True, 0.9, "hey_jarvis")
+
+        mock_transcriber = MagicMock()
+        mock_transcriber.transcribe.return_value = "увімкни світло"
+
+        mock_synth = MagicMock()
+        mock_synth.speak.return_value = True
+
+        service = VoiceService(
+            audio_capture=mock_capture,
+            detector=mock_detector,
+            transcriber=mock_transcriber,
+            synthesizer=mock_synth,
+            max_record_sec=1.0,
+            silence_timeout_sec=0.02,
+        )
+
+        async def fake_dispatch(text):
+            service.stop()
+            return "Освітлення гаража увімкнено."
+
+        service.dispatch_command = fake_dispatch
+        asyncio.run(service.run_loop())
+
+        mock_synth.speak.assert_called_once_with("Освітлення гаража увімкнено.")
+        mock_capture.set_muted.assert_any_call(True)
+        mock_capture.set_muted.assert_any_call(False)
+        mock_capture.close.assert_called()
+        mock_detector.reset.assert_called_once()

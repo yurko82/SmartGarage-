@@ -1,16 +1,16 @@
 import json
+import logging
 import subprocess
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 try:
-    from server.logger.logger import Logger
+    from server.logger.logger import Logger as _GarageLogger
 except ImportError:
-    import logging
-    Logger = logging.getLogger
+    _GarageLogger = None  # type: ignore[assignment,misc]
 
 
 class PresenceManager:
@@ -41,8 +41,8 @@ class PresenceManager:
 
     @property
     def devices_path(self) -> Path:
-        if getattr(self, "_custom_devices_path", None):
-            return self._custom_devices_path
+        if getattr(self, "_custom_devices_path", None) is not None:
+            return self._custom_devices_path  # type: ignore[return-value]
         from server.utils.paths import get_devices_dir
         return get_devices_dir() / "presence_devices.json"
 
@@ -52,8 +52,8 @@ class PresenceManager:
 
     @property
     def log_path(self) -> Path:
-        if getattr(self, "_custom_log_path", None):
-            return self._custom_log_path
+        if getattr(self, "_custom_log_path", None) is not None:
+            return self._custom_log_path  # type: ignore[return-value]
         from server.utils.paths import get_devices_dir
         return get_devices_dir() / "presence_log.json"
 
@@ -62,7 +62,7 @@ class PresenceManager:
         self._custom_log_path = Path(val) if val else None
 
     def __init__(self, data_dir: Path | None = None, logger=None, presence_config: dict[str, Any] | None = None):
-        self.logger = logger or Logger()
+        self.logger = logger or (_GarageLogger() if _GarageLogger is not None else logging.getLogger(__name__))
         self._custom_devices_path = (Path(data_dir) / "presence_devices.json") if data_dir else None
         self._custom_log_path = (Path(data_dir) / "presence_log.json") if data_dir else None
         self._lock = threading.RLock()
@@ -180,8 +180,8 @@ class PresenceManager:
                     self._add_log_entry(
                         event="ARRIVED",
                         device_id="owner_phone",
-                        person_name="Юрій (Власник)",
-                        device_name="Motorola Edge 50 Pro",
+                        person_name="Власник",
+                        device_name="Основний пристрій",
                         rssi=-47,
                         source="esp32_ble",
                         note="Початкова фіксація присутності біля гаража"
@@ -413,7 +413,7 @@ class PresenceManager:
                     event="REGISTERED",
                     device_id=clean_id,
                     person_name=name,
-                    device_name=item["device_name"],
+                    device_name=str(item["device_name"]),
                     rssi=None,
                     source="manual",
                     note="Пристрій додано до реєстру"
@@ -524,7 +524,7 @@ class PresenceManager:
                                 self._add_log_entry(
                                     event="ARRIVED",
                                     device_id="owner_watch",
-                                    person_name=watch.get("name", "Юрій (Смарт-годинник)"),
+                                    person_name=watch.get("name", "Власник (Годинник)"),
                                     device_name=watch.get("device_name", "Смарт-годинник"),
                                     rssi=-70,
                                     source="paired_with_owner",

@@ -96,13 +96,13 @@ bool BleScannerModule::readSensor(int idx) {
         BLERemoteCharacteristic* pEnvChar = pEnvService->getCharacteristic(envCharUUID);
         if (pEnvChar != nullptr && pEnvChar->canRead()) {
             std::string value = pEnvChar->readValue();
-            if (value.length() >= 4) {
+            if (value.length() >= 3) {
                 const uint8_t* data = (const uint8_t*)value.data();
                 int16_t tempRaw = (int16_t)(data[0] | (data[1] << 8));
-                uint16_t humRaw = (uint16_t)(data[2] | (data[3] << 8));
+                uint8_t humRaw = data[2];
 
                 s.temp = tempRaw / 100.0f;
-                s.hum = humRaw / 100.0f;
+                s.hum = (float)humRaw;
                 s.online = true;
                 s.lastUpdated = millis();
                 Serial.printf("[BLE] %s -> Temp: %.1f C, Hum: %.1f %%\n", s.name, s.temp, s.hum);

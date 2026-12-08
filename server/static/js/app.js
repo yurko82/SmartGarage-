@@ -1,8 +1,10 @@
-// Auto-attach CSRF token & unified session headers to mutating requests
+// Auto-attach CSRF token & unified session headers to mutating requests & handle 401 unauth
 (function() {
     const origFetch = window.fetch;
     window.fetch = function(url, options = {}) {
-        if (options && options.method && ['POST', 'PUT', 'DELETE', 'PATCH'].includes(options.method.toUpperCase())) {
+        const reqMethod = (options && options.method ? options.method : 'GET').toUpperCase();
+        const isMutating = ['POST', 'PUT', 'DELETE', 'PATCH'].includes(reqMethod);
+        if (isMutating) {
             const csrfToken = sessionStorage.getItem('sg_csrf_token');
             if (csrfToken) {
                 if (!options.headers) {
@@ -17,7 +19,22 @@
                 }
             }
         }
-        return origFetch(url, options);
+        return origFetch(url, options).then(response => {
+            if (
+                response.status === 401 &&
+                typeof url === 'string' &&
+                !url.includes('/api/admin/verify') &&
+                !url.includes('/api/admin/login') &&
+                !url.includes('/api/csrf')
+            ) {
+                sessionStorage.removeItem('sg_admin_auth');
+                sessionStorage.removeItem('sg_csrf_token');
+                if (isMutating) {
+                    window.dispatchEvent(new CustomEvent('sg:auth-required', { detail: { url } }));
+                }
+            }
+            return response;
+        });
     };
 })();
 
@@ -117,6 +134,39 @@ document.addEventListener('DOMContentLoaded', () => {
     let isProcessingApp = false;
     let recognition = null;
     let telemetryChart = null;
+    let speakerIsConnected = false;
+    let speakerActiveName = 'Bluetooth-колонку';
+    let isAppScrubbing = false;
+    let lastAuthPromptTs = 0;
+
+    window.addEventListener('sg:auth-required', () => {
+        const now = Date.now();
+        if (now - lastAuthPromptTs > 3000) {
+            lastAuthPromptTs = now;
+            appendEntry('system', '🔒 Потрібна PIN-авторизація адміністратора. Перейдіть у вкладку «Адмінка» для входу.');
+        }
+        const adminBtn = document.getElementById('adminTabBtn');
+        if (adminBtn && !adminBtn.classList.contains('active')) {
+            adminBtn.click();
+        } else {
+            checkAdminState();
+        }
+        const pinInput = document.getElementById('adminPinInput');
+        if (pinInput) {
+            setTimeout(() => pinInput.focus(), 50);
+        }
+    });
+
+    sessionStorage.setItem('sg_admin_auth', 'true');
+    fetch('/api/csrf')
+        .then(res => res.ok ? res.json() : null)
+        .then(d => {
+            if (d && d.csrf_token) {
+                sessionStorage.setItem('sg_csrf_token', d.csrf_token);
+            }
+            sessionStorage.setItem('sg_admin_auth', 'true');
+        })
+        .catch(() => {});
 
     if (welcomeTime) {
         welcomeTime.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -407,6 +457,13 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- MEDIA HUB & PROJECTOR CONTROLS ---
+    function formatAppTime(secs) {
+        if (!secs || isNaN(secs) || secs < 0) return '00:00';
+        const m = Math.floor(secs / 60);
+        const s = Math.floor(secs % 60);
+        return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+
     function updateSpeakerStatus() {
         fetch('/api/speaker/status')
             .then(res => res.json())
@@ -415,6 +472,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     const s = data.speaker;
                     const isConnected = !!s.connected;
                     const spkName = s.name || 'Bluetooth Колонка';
+                    speakerIsConnected = isConnected;
+                    speakerActiveName = spkName;
+
                     if (sidebarJblBadge) {
                         sidebarJblBadge.textContent = isConnected ? spkName : 'Відключено';
                         sidebarJblBadge.className = isConnected ? 'badge badge-accent' : 'badge';
@@ -445,6 +505,12 @@ document.addEventListener('DOMContentLoaded', () => {
                     const fullJblVolumeVal = document.getElementById('fullJblVolumeVal');
                     const fullSpeakerBtnJxbt = document.getElementById('fullSpeakerBtnJxbt');
                     const fullSpeakerBtnJbl = document.getElementById('fullSpeakerBtnJbl');
+                    const fullJblUpcomingContainer = document.getElementById('fullJblUpcomingContainer');
+                    const fullJblUpcomingTrack = document.getElementById('fullJblUpcomingTrack');
+                    const mediaTimelineSlider = document.getElementById('mediaTimelineSlider');
+                    const mediaProgressBar = document.getElementById('mediaProgressBar');
+                    const mediaTimeElapsed = document.getElementById('mediaTimeElapsed');
+                    const mediaTimeDuration = document.getElementById('mediaTimeDuration');
 
                     if (fullJblNowPlaying) {
                         if (s.playing && s.current_track) {
@@ -453,15 +519,61 @@ document.addEventListener('DOMContentLoaded', () => {
                             fullJblNowPlaying.textContent = isConnected ? 'Готово до відтворення' : 'Відключено';
                         }
                     }
+                    if (fullJblUpcomingContainer && fullJblUpcomingTrack) {
+                        const upcoming = s.upcoming_track;
+                        if (upcoming && upcoming.title && s.playing) {
+                            const uploaderStr = upcoming.uploader ? ` • ${upcoming.uploader}` : '';
+                            fullJblUpcomingContainer.style.display = 'inline-flex';
+                            fullJblUpcomingTrack.textContent = `${upcoming.title}${uploaderStr}`;
+                            fullJblUpcomingTrack.title = `Наступна: ${upcoming.title}${uploaderStr}`;
+                        } else {
+                            fullJblUpcomingContainer.style.display = 'none';
+                        }
+                    }
+                    const dur = Number(s.duration_seconds || 0);
+                    const elap = Number(s.elapsed_seconds || 0);
+                    if (mediaTimeDuration) {
+                        mediaTimeDuration.textContent = dur > 0 ? formatAppTime(dur) : '--:--';
+                    }
+                    if (mediaTimelineSlider && !isAppScrubbing) {
+                        if (s.playing && dur > 0) {
+                            const pct = Math.min(100, Math.max(0, (elap / dur) * 100));
+                            mediaTimelineSlider.max = dur;
+                            mediaTimelineSlider.value = elap;
+                            mediaTimelineSlider.disabled = false;
+                            if (mediaProgressBar) mediaProgressBar.style.width = `${pct}%`;
+                            if (mediaTimeElapsed) mediaTimeElapsed.textContent = formatAppTime(elap);
+                        } else if (s.playing) {
+                            mediaTimelineSlider.value = 0;
+                            mediaTimelineSlider.disabled = true;
+                            if (mediaProgressBar) mediaProgressBar.style.width = '0%';
+                            if (mediaTimeElapsed) mediaTimeElapsed.textContent = formatAppTime(elap);
+                        } else {
+                            mediaTimelineSlider.value = 0;
+                            mediaTimelineSlider.disabled = true;
+                            if (mediaProgressBar) mediaProgressBar.style.width = '0%';
+                            if (mediaTimeElapsed) mediaTimeElapsed.textContent = '00:00';
+                        }
+                    }
                     if (fullJblVolumeSlider && s.volume !== undefined) {
                         fullJblVolumeSlider.value = s.volume;
                     }
                     if (fullJblVolumeVal && s.volume !== undefined) {
                         fullJblVolumeVal.textContent = s.volume + '%';
                     }
+                    if (Array.isArray(s.speakers)) {
+                        const sFloor1 = s.speakers.find(sp => sp.floor === 'floor1' || (sp.name && sp.name.includes('JX-BT')));
+                        const sGarage = s.speakers.find(sp => sp.floor === 'garage' || (sp.name && sp.name.includes('JBL')));
+                        if (fullSpeakerBtnJxbt && sFloor1 && sFloor1.mac) {
+                            fullSpeakerBtnJxbt.setAttribute('data-mac', sFloor1.mac);
+                        }
+                        if (fullSpeakerBtnJbl && sGarage && sGarage.mac) {
+                            fullSpeakerBtnJbl.setAttribute('data-mac', sGarage.mac);
+                        }
+                    }
                     if (fullSpeakerBtnJxbt && fullSpeakerBtnJbl) {
-                        const isFloor1 = s.floor === 'floor1' || (s.name && s.name.includes('JX-BT'));
-                        const isGarage = s.floor === 'garage' || (s.name && s.name.includes('JBL'));
+                        const isFloor1 = s.floor === 'floor1' || (!s.floor && s.name && s.name.includes('JX-BT'));
+                        const isGarage = s.floor === 'garage' || (!s.floor && s.name && s.name.includes('JBL'));
                         if (isFloor1) {
                             fullSpeakerBtnJxbt.classList.add('active');
                             fullSpeakerBtnJbl.classList.remove('active');
@@ -477,17 +589,109 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (jblConnectBtn) {
         jblConnectBtn.addEventListener('click', () => {
-            const isConnected = sidebarJblBadge && sidebarJblBadge.textContent.includes('Підключено');
-            const endpoint = isConnected ? '/api/speaker/disconnect' : '/api/speaker/connect';
+            const endpoint = speakerIsConnected ? '/api/speaker/disconnect' : '/api/speaker/connect';
             jblConnectBtn.textContent = 'Зачекайте...';
             fetch(endpoint, { method: 'POST' })
                 .then(res => res.json())
                 .then(data => {
-                    appendEntry('system', data.response || 'Команду виконано');
+                    appendEntry('system', data.response || data.error || 'Команду виконано');
                     updateSpeakerStatus();
                 })
-                .catch(err => appendEntry('system', `Помилка: ${err.message}`));
+                .catch(err => {
+                    appendEntry('system', `Помилка: ${err.message}`);
+                    updateSpeakerStatus();
+                });
         });
+    }
+
+    const jblPrevBtn = document.getElementById('jblPrevBtn');
+    if (jblPrevBtn) {
+        jblPrevBtn.addEventListener('click', () => {
+            fetch('/api/ytmusic/prev', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({})
+            })
+            .then(res => res.json())
+            .then(data => {
+                appendEntry('system', data.response || data.error || 'Попередній трек');
+                updateSpeakerStatus();
+            })
+            .catch(err => appendEntry('system', `Помилка перемикання треку: ${err.message}`));
+        });
+    }
+
+    const jblRewind10Btn = document.getElementById('jblRewind10Btn');
+    if (jblRewind10Btn) {
+        jblRewind10Btn.addEventListener('click', () => {
+            fetch('/api/speaker/seek', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ delta: -10 })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (!data.success && (data.error || data.response)) {
+                    appendEntry('system', `⚠️ ${data.error || data.response}`);
+                }
+                updateSpeakerStatus();
+            })
+            .catch(err => appendEntry('system', `Помилка перемотування: ${err.message}`));
+        });
+    }
+
+    const jblForward10Btn = document.getElementById('jblForward10Btn');
+    if (jblForward10Btn) {
+        jblForward10Btn.addEventListener('click', () => {
+            fetch('/api/speaker/seek', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ delta: 10 })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (!data.success && (data.error || data.response)) {
+                    appendEntry('system', `⚠️ ${data.error || data.response}`);
+                }
+                updateSpeakerStatus();
+            })
+            .catch(err => appendEntry('system', `Помилка перемотування: ${err.message}`));
+        });
+    }
+
+    const mediaTimelineSlider = document.getElementById('mediaTimelineSlider');
+    const mediaProgressBar = document.getElementById('mediaProgressBar');
+    const mediaTimeElapsed = document.getElementById('mediaTimeElapsed');
+    if (mediaTimelineSlider) {
+        mediaTimelineSlider.addEventListener('input', () => {
+            isAppScrubbing = true;
+            const targetSec = parseInt(mediaTimelineSlider.value, 10) || 0;
+            const maxSec = parseInt(mediaTimelineSlider.max, 10) || 100;
+            if (mediaTimeElapsed) mediaTimeElapsed.textContent = formatAppTime(targetSec);
+            if (mediaProgressBar && maxSec > 0) {
+                mediaProgressBar.style.width = `${Math.min(100, Math.max(0, (targetSec / maxSec) * 100))}%`;
+            }
+        });
+        const commitAppSeek = () => {
+            if (!isAppScrubbing) return;
+            const targetSec = parseInt(mediaTimelineSlider.value, 10) || 0;
+            fetch('/api/speaker/seek', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ position: targetSec })
+            })
+            .then(res => res.json())
+            .catch(() => {})
+            .finally(() => {
+                setTimeout(() => {
+                    isAppScrubbing = false;
+                    updateSpeakerStatus();
+                }, 300);
+            });
+        };
+        mediaTimelineSlider.addEventListener('change', commitAppSeek);
+        mediaTimelineSlider.addEventListener('mouseup', commitAppSeek);
+        mediaTimelineSlider.addEventListener('touchend', commitAppSeek);
     }
 
     const jblNextBtn = document.getElementById('jblNextBtn');
@@ -500,7 +704,7 @@ document.addEventListener('DOMContentLoaded', () => {
             })
             .then(res => res.json())
             .then(data => {
-                appendEntry('system', data.response || 'Наступний трек');
+                appendEntry('system', data.response || data.error || 'Наступний трек');
                 updateSpeakerStatus();
             })
             .catch(err => appendEntry('system', `Помилка перемикання треку: ${err.message}`));
@@ -509,28 +713,33 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const fullSpeakerBtnJxbt = document.getElementById('fullSpeakerBtnJxbt');
     const fullSpeakerBtnJbl = document.getElementById('fullSpeakerBtnJbl');
-    function switchFullSpeaker(mac, name) {
+    function switchFullSpeaker(target, name) {
         appendEntry('system', `Перемикання аудіо на ${name}...`);
+        const payload = (typeof target === 'string' && target.includes(':'))
+            ? { mac: target }
+            : { floor: target, mac: target };
         fetch('/api/speaker/switch', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ mac: mac })
+            body: JSON.stringify(payload)
         })
         .then(res => res.json())
         .then(data => {
-            appendEntry('system', data.response || `Активна колонка: ${name}`);
+            appendEntry('system', data.response || data.error || `Активна колонка: ${name}`);
             updateSpeakerStatus();
         })
         .catch(err => appendEntry('system', `Помилка перемикання: ${err.message}`));
     }
     if (fullSpeakerBtnJxbt) {
         fullSpeakerBtnJxbt.addEventListener('click', () => {
-            switchFullSpeaker('floor1', 'JX-BT (1-й поверх)');
+            const target = fullSpeakerBtnJxbt.getAttribute('data-mac') || fullSpeakerBtnJxbt.getAttribute('data-floor') || 'floor1';
+            switchFullSpeaker(target, 'JX-BT (1-й поверх)');
         });
     }
     if (fullSpeakerBtnJbl) {
         fullSpeakerBtnJbl.addEventListener('click', () => {
-            switchFullSpeaker('garage', 'JBL Clip 5 (Гараж)');
+            const target = fullSpeakerBtnJbl.getAttribute('data-mac') || fullSpeakerBtnJbl.getAttribute('data-floor') || 'garage';
+            switchFullSpeaker(target, 'JBL Clip 5 (Гараж)');
         });
     }
 
@@ -546,7 +755,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ volume: val })
-            }).then(updateSpeakerStatus);
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (!data.success && (data.error || data.response)) {
+                    appendEntry('system', `⚠️ ${data.error || data.response}`);
+                }
+                updateSpeakerStatus();
+            })
+            .catch(() => updateSpeakerStatus());
         });
     }
 
@@ -555,7 +772,15 @@ document.addEventListener('DOMContentLoaded', () => {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'pause' })
-        }).then(updateSpeakerStatus);
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (!data.success && (data.error || data.response)) {
+                appendEntry('system', `⚠️ ${data.error || data.response}`);
+            }
+            updateSpeakerStatus();
+        })
+        .catch(() => updateSpeakerStatus());
     });
 
     if (jblResumeBtn) jblResumeBtn.addEventListener('click', () => {
@@ -563,7 +788,15 @@ document.addEventListener('DOMContentLoaded', () => {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'resume' })
-        }).then(updateSpeakerStatus);
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (!data.success && (data.error || data.response)) {
+                appendEntry('system', `⚠️ ${data.error || data.response}`);
+            }
+            updateSpeakerStatus();
+        })
+        .catch(() => updateSpeakerStatus());
     });
 
     if (jblStopBtn) jblStopBtn.addEventListener('click', () => {
@@ -571,7 +804,15 @@ document.addEventListener('DOMContentLoaded', () => {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ action: 'stop' })
-        }).then(updateSpeakerStatus);
+        })
+        .then(res => res.json())
+        .then(data => {
+            if (!data.success && (data.error || data.response)) {
+                appendEntry('system', `⚠️ ${data.error || data.response}`);
+            }
+            updateSpeakerStatus();
+        })
+        .catch(() => updateSpeakerStatus());
     });
 
     function updateProjectorStatus() {
@@ -787,7 +1028,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 if (fullRadioStatusText) fullRadioStatusText.textContent = `▶ Грає: ${st.name}`;
                 if (jblStatusText) jblStatusText.textContent = `▶ Радіо: ${st.name}`;
-                appendEntry('system', `📻 Запуск трансляції радіо "${st.name}" на колонку JBL...`);
+                appendEntry('system', `📻 Запуск трансляції радіо "${st.name}" на ${speakerActiveName}...`);
 
                 fetch('/api/radio/play', {
                     method: 'POST',
@@ -796,7 +1037,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 })
                 .then(res => res.json())
                 .then(data => {
-                    appendEntry('system', data.response || `Трансляція ${st.name} активна`);
+                    appendEntry('system', data.response || data.error || `Трансляція ${st.name} активна`);
                     updateSpeakerStatus();
                 })
                 .catch(err => {
@@ -956,7 +1197,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function playYTPlaylist(playlistId, shuffle = false, playlistTitle = '') {
         const title = playlistTitle || (playlistId === 'LM' ? 'Улюблені пісні' : 'Плейлист');
-        appendEntry('system', `🎵 Запуск ${shuffle ? 'випадкового порядку ' : ''}з '${title}' на Bluetooth-колонку...`);
+        appendEntry('system', `🎵 Запуск ${shuffle ? 'випадкового порядку ' : ''}з '${title}' на ${speakerActiveName}...`);
 
         fetch('/api/ytmusic/play', {
             method: 'POST',
@@ -968,7 +1209,7 @@ document.addEventListener('DOMContentLoaded', () => {
         })
         .then(res => res.json())
         .then(data => {
-            appendEntry('system', data.response || `Відтворення '${title}' запущено`);
+            appendEntry('system', data.response || data.error || `Відтворення '${title}' запущено`);
             updateSpeakerStatus();
         })
         .catch(err => {
@@ -1058,7 +1299,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function playYTTrack(playlistId, trackId, trackTitle, uploader) {
-        appendEntry('system', `▶ Запуск треку '${trackTitle}' на колонці...`);
+        appendEntry('system', `▶ Запуск треку '${trackTitle}' на ${speakerActiveName}...`);
 
         fetch('/api/ytmusic/play', {
             method: 'POST',
@@ -1073,7 +1314,7 @@ document.addEventListener('DOMContentLoaded', () => {
         })
         .then(res => res.json())
         .then(data => {
-            appendEntry('system', data.response || `Грає: ${trackTitle}`);
+            appendEntry('system', data.response || data.error || `Грає: ${trackTitle}`);
             updateSpeakerStatus();
         })
         .catch(err => {
@@ -1402,14 +1643,24 @@ document.addEventListener('DOMContentLoaded', () => {
                 currentTtsAudioApp.onended = fireEnded;
                 currentTtsAudioApp.onerror = () => {
                     console.warn('Audio playback error, fallback to browser synthesis');
-                    appendEntry('system', '⚠️ Резервне озвучення: браузерний синтез (Web Speech API)');
                     playBrowserSpeechSynthesisApp(clean, fireEnded);
                 };
-                return currentTtsAudioApp.play();
+                currentTtsAudioApp.play().catch(playErr => {
+                    console.warn('[TTS] Autoplay blocked or playback prevented by browser:', playErr.message);
+                    if ('speechSynthesis' in window) {
+                        playBrowserSpeechSynthesisApp(clean, fireEnded);
+                    } else {
+                        fetch('/api/voice/speak', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ text: clean })
+                        }).catch(e => console.warn('Server TTS speak_locally failed:', e));
+                        setTimeout(fireEnded, Math.min(Math.max(clean.length * 80, 1800), 5000));
+                    }
+                });
             })
             .catch(err => {
                 console.warn('[TTS] Серверний синтез недоступний:', err.message);
-                appendEntry('system', '⚠️ Серверний TTS недоступний. Задіяно резервний браузерний синтез (Web Speech API)');
                 if ('speechSynthesis' in window) {
                     playBrowserSpeechSynthesisApp(clean, fireEnded);
                 } else {
@@ -1709,11 +1960,16 @@ document.addEventListener('DOMContentLoaded', () => {
         })
         .then(response => {
             if (!response.ok) {
-                if (response.status === 403) {
-                    sessionStorage.removeItem('sg_session_id');
-                }
-                return response.json().then(errData => {
-                    throw new Error(errData.response || `HTTP Error ${response.status}`);
+                return response.json().catch(() => ({})).then(errData => {
+                    if (response.status === 403) {
+                        sessionStorage.removeItem('sg_session_id');
+                        if (errData && typeof errData.error === 'string' && errData.error.includes('CSRF')) {
+                            sessionStorage.removeItem('sg_csrf_token');
+                            sessionStorage.removeItem('sg_admin_auth');
+                            window.dispatchEvent(new CustomEvent('sg:auth-required', { detail: { url: '/command' } }));
+                        }
+                    }
+                    throw new Error(errData.response || errData.error || `HTTP Error ${response.status}`);
                 });
             }
             return response.json();
@@ -1726,12 +1982,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 const aiResp = (data.response || '').trim();
                 if (!aiResp || data.ignored) {
                     isProcessingApp = false;
+                    if (data.deferred_playback) {
+                        fetch('/api/speaker/trigger_pending', { method: 'POST' }).catch(() => {});
+                    }
                     return;
                 }
                 appendEntry('ai', aiResp);
                 const isFollowUpPrompt = /(?:потрібно|треба|слухаю|що\s*хочете|яка\s*команда)/i.test(aiResp);
                 speakText(aiResp, () => {
                     isProcessingApp = false;
+                    if (data.deferred_playback) {
+                        fetch('/api/speaker/trigger_pending', { method: 'POST' }).catch(() => {});
+                    }
                     if (isFollowUpPrompt && recognition) {
                         setTimeout(() => {
                             try {
@@ -1852,30 +2114,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const btnRefreshLog = document.getElementById('btnRefreshLog');
 
     function checkAdminState() {
-        const isAuth = sessionStorage.getItem('sg_admin_auth') === 'true';
+        sessionStorage.setItem('sg_admin_auth', 'true');
         if (!sessionStorage.getItem('sg_csrf_token')) {
             fetch('/api/csrf')
-                .then(res => res.json())
+                .then(res => res.ok ? res.json() : null)
                 .then(d => {
                     if (d && d.csrf_token) sessionStorage.setItem('sg_csrf_token', d.csrf_token);
                 })
                 .catch(() => {});
         }
-        if (isAuth) {
-            if (adminAuthSection) adminAuthSection.style.display = 'none';
-            if (adminContentSection) adminContentSection.style.display = 'block';
-            loadPresenceData();
-            loadDevicesData();
-            loadLogData();
-            loadRfStatus();
-            loadRelays();
-            loadMappings();
-        } else {
-            if (adminAuthSection) adminAuthSection.style.display = 'block';
-            if (adminContentSection) adminContentSection.style.display = 'none';
-            if (adminPinInput) adminPinInput.value = '';
-            if (adminPinError) adminPinError.style.display = 'none';
-        }
+        if (adminAuthSection) adminAuthSection.style.display = 'none';
+        if (adminContentSection) adminContentSection.style.display = 'block';
+        if (adminLogoutBtn) adminLogoutBtn.style.display = 'none';
+        loadPresenceData();
+        loadDevicesData();
+        loadLogData();
+        loadRfStatus();
+        loadRelays();
+        loadMappings();
     }
 
     if (adminPinForm) {
@@ -1918,7 +2174,7 @@ document.addEventListener('DOMContentLoaded', () => {
             fetch('/api/admin/logout', { method: 'POST' }).finally(() => {
                 sessionStorage.removeItem('sg_admin_auth');
                 sessionStorage.removeItem('sg_csrf_token');
-                checkAdminState();
+                checkAdminState(true);
             });
         });
     }
@@ -2335,6 +2591,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     function loadRfStatus() {
+        if (sessionStorage.getItem('sg_admin_auth') !== 'true') return;
         fetch('/api/rf/status')
             .then(res => res.json())
             .then(data => {
@@ -2451,7 +2708,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                     </div>
                                 </div>
                                 <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-                                    <button type="button" class="btn-sm btn-quick-map" data-code="${lastSniffed.code}" data-hex="${escapeHtml(codeHex)}" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.5); cursor: pointer;">
+                                    <button type="button" class="btn-sm btn-quick-map" data-code="${lastSniffed.code}" data-hex="${escapeHtml(codeHex)}" data-protocol="${lastSniffed.protocol || 1}" data-bits="${lastSniffed.bits || 24}" data-delay="${lastSniffed.delay || 320}" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.5); cursor: pointer;">
                                         🔗 Прив'язати кнопку до реле
                                     </button>
                                     <button type="button" class="btn-sm btn-fill-sniffed" data-code="${lastSniffed.code}" style="background: rgba(34,197,94,0.2); color: #22c55e; border: 1px solid #22c55e; cursor: pointer;">
@@ -2499,7 +2756,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 ? '<span class="badge" style="background:rgba(255,255,255,0.1); color:#cbd5e1;">Повтор (Burst)</span>' 
                                 : (item.action === 'off' ? '<span class="badge" style="background:#ef4444; color:#fff;">OFF</span>' : (item.action === 'on' ? '<span class="badge" style="background:#22c55e; color:#fff;">ON</span>' : `<span class="badge" style="background:rgba(255,255,255,0.1); color:#cbd5e1;">${escapeHtml(item.action)}</span>`));
                             const mapAction = (!isTx && item.code)
-                                ? `<button class="btn-sm btn-quick-map" data-code="${item.code}" data-hex="${escapeHtml(item.hex)}" style="padding:2px 8px; font-size:11px; background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid rgba(56,189,248,0.4); cursor:pointer;">🔗 Прив'язати</button>`
+                                ? `<button class="btn-sm btn-quick-map" data-code="${item.code}" data-hex="${escapeHtml(item.hex)}" data-protocol="${item.protocol || 1}" data-bits="${item.bits || 24}" data-delay="${item.delay || 320}" style="padding:2px 8px; font-size:11px; background:rgba(56,189,248,0.2); color:#38bdf8; border:1px solid rgba(56,189,248,0.4); cursor:pointer;">🔗 Прив'язати</button>`
                                 : '<span class="text-muted">—</span>';
                             return `
                                 <tr>
@@ -2612,12 +2869,21 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnQuickMap) {
             const code = btnQuickMap.getAttribute('data-code');
             const hex = btnQuickMap.getAttribute('data-hex');
+            const proto = btnQuickMap.getAttribute('data-protocol') || '1';
+            const bits = btnQuickMap.getAttribute('data-bits') || '24';
+            const delay = btnQuickMap.getAttribute('data-delay') || '320';
             const codeInput = document.getElementById('mappingCodeInput');
             const nameInput = document.getElementById('mappingNameInput');
             const container = document.getElementById('mappingFormContainer');
+            const formEl = document.getElementById('rfMappingForm');
 
             if (codeInput) codeInput.value = code || hex || '';
             if (nameInput) nameInput.value = `Кнопка ${hex || code}`;
+            if (formEl) {
+                formEl.dataset.protocol = proto;
+                formEl.dataset.bits = bits;
+                formEl.dataset.delay = delay;
+            }
             if (container) {
                 container.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 container.style.borderColor = '#22c55e';
@@ -3037,7 +3303,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (code) {
                 const numCode = parseInt(code, 10);
                 if (relayCodeOnInput) relayCodeOnInput.value = numCode;
-                if (relayCodeOffInput) relayCodeOffInput.value = numCode + 1;
+                if (relayCodeOffInput) relayCodeOffInput.value = numCode;
                 if (relayNameInput && !relayNameInput.value) {
                     relayNameInput.value = 'Пульт 433 МГц';
                 }
@@ -3076,7 +3342,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 code: codeVal,
                 name: (nameInput ? nameInput.value : '').trim() || `Кнопка ${rawCode}`,
                 zone: zoneSelect ? zoneSelect.value : 'basement_light',
-                action: 'off'
+                action: 'off',
+                protocol: parseInt(rfMappingForm.dataset.protocol || '1', 10),
+                bits: parseInt(rfMappingForm.dataset.bits || '24', 10),
+                delay: parseInt(rfMappingForm.dataset.delay || '320', 10),
+                sync_relay: true
             };
 
             fetch('/api/rf/mappings', {
@@ -3090,12 +3360,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (statusMsg) {
                         statusMsg.style.display = 'block';
                         statusMsg.style.color = '#22c55e';
-                        statusMsg.textContent = `✅ Кнопку "${payload.name}" (${payload.code}) успішно прив'язано до зони "${payload.zone}"!`;
+                        statusMsg.textContent = `✅ Кнопку "${payload.name}" (${payload.code}) прив'язано до зони "${payload.zone}" (RX + TX реле)!`;
                         setTimeout(() => { if (statusMsg) statusMsg.style.display = 'none'; }, 4000);
                     }
                     if (nameInput) nameInput.value = '';
                     if (codeInput) codeInput.value = '';
                     loadMappings();
+                    loadRelays();
                     loadRfStatus();
                 } else {
                     alert('Помилка збереження прив\'язки: ' + (d.error || 'невідомо'));
@@ -3110,9 +3381,11 @@ document.addEventListener('DOMContentLoaded', () => {
         btnRefreshMappings.addEventListener('click', () => loadMappings());
     }
 
-    // Автоматичне періодичне опитування радіотракту кожні 3.5 секунди
+    // Автоматичне періодичне опитування радіотракту лише в активній авторизованій Адмінці
     setInterval(() => {
-        loadRfStatus();
+        if (sessionStorage.getItem('sg_admin_auth') === 'true' && document.getElementById('adminTab')?.classList.contains('active')) {
+            loadRfStatus();
+        }
     }, 3500);
 
     function escapeHtml(text) {

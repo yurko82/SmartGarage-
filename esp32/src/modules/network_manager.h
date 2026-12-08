@@ -15,12 +15,15 @@ public:
     void update();
     void processSerialCommand(String cmd);
     void sendTelemetryToServer();
+    void publishMqttTelemetry();
+    void publishRfRx(unsigned long code, unsigned int bits, unsigned int proto, unsigned int delay);
+    void publishRelayState(const char* zone, bool state);
+    bool isMqttConnected();
 
 private:
     void setupWebServer();
     void checkWifiConnection();
     void reconnectMqtt();
-    void publishMqttTelemetry();
     bool isRequestAuthorized();
     String buildTelemetryJson();
 
@@ -33,6 +36,8 @@ private:
     unsigned long lastWifiRetryTime = 0;
     unsigned long lastMqttRetryTime = 0;
     unsigned long wifiDisconnectedSince = 0;
+    uint32_t telemetrySeq = 0;
+    uint32_t bootNonce = 0;
 };
 
 extern NetworkManager netManager;

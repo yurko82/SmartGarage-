@@ -19,7 +19,7 @@ public:
     void enableReceive();
     void disableReceive();
     
-    RfTxResult transmitCode(unsigned long code, unsigned int repeats = 10);
+    RfTxResult transmitCode(unsigned long code, unsigned int repeats = 10, unsigned int pulseLength = RF_PULSE_LENGTH);
     void transmitLight(bool state);
     void setCarrier(bool enable);
     

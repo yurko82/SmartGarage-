@@ -669,9 +669,11 @@ bool RECEIVE_ATTR RCSwitch::receiveProtocol(const int p, unsigned int changeCoun
 }
 
 extern volatile unsigned long g_rf_edge_count;
+extern volatile bool g_ignore_rf_irq;
 volatile RfRawCapture g_rf_raw_capture = { false, 0, 0, {0} };
 
 void RECEIVE_ATTR RCSwitch::handleInterrupt() {
+  if (g_ignore_rf_irq) return;
 
   g_rf_edge_count++;
 
@@ -708,10 +710,10 @@ void RECEIVE_ATTR RCSwitch::handleInterrupt() {
             break;
           }
         }
-        if (RCSwitch::nReceivedValue != 0) {
-          repeatCount = 0;
-        }
+        repeatCount = 0;
       }
+    } else {
+      repeatCount = 0;
     }
     changeCount = 0;
   }

@@ -1,22 +1,25 @@
 import json
 from pathlib import Path
 
-from server.config import config
-
 
 class Memory:
 
-    def __init__(self, filename=None):
+    @property
+    def file(self) -> Path:
+        if getattr(self, "_custom_file", None) is not None:
+            return self._custom_file  # type: ignore[return-value]
+        from server.utils.paths import get_memory_dir
+        return get_memory_dir() / "memory.json"
 
-        if filename is not None:
-            self.file = Path(filename)
-        else:
-            from server.utils.paths import get_memory_dir
-            self.file = get_memory_dir() / "memory.json"
+    @file.setter
+    def file(self, val: Path | str | None) -> None:
+        self._custom_file = Path(val) if val is not None else None
 
-        if not self.file.exists():
-            self.file.parent.mkdir(parents=True, exist_ok=True)
-            self.file.write_text("{}", encoding="utf-8")
+    def __init__(self, filename: Path | str | None = None):
+        self._custom_file = Path(filename) if filename is not None else None
+        if self._custom_file is not None and not self._custom_file.exists():
+            self._custom_file.parent.mkdir(parents=True, exist_ok=True)
+            self._custom_file.write_text("{}", encoding="utf-8")
 
     def load(self):
 

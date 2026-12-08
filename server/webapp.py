@@ -1,4 +1,5 @@
 import json
+import math
 import subprocess
 import threading
 import time
@@ -12,6 +13,7 @@ import psutil
 from flask import Flask, Response, jsonify, render_template, request, send_file, send_from_directory, session
 
 from server.config import config
+from server.devices.esp32 import validate_telemetry_payload
 from server.security import (
     audit_log,
     command_rate_limiter,
@@ -47,6 +49,8 @@ from server.services.neural_tts import clean_text_for_tts, neural_tts
 from server.services.radio_service import radio_service
 from server.services.ytmusic_service import ytmusic_service
 from server.tts.manager import tts_manager
+from server.utils.paths import get_media_dir
+from server.utils.squad_board import get_squad_state
 
 from .core.core import SmartGarage
 from .devices.projector import get_local_ip
@@ -56,7 +60,7 @@ class TelemetryHistory:
     """Thread-safe in-memory ring buffer for telemetry history."""
     def __init__(self, maxlen=100):
         self.maxlen = maxlen
-        self._history = deque(maxlen=maxlen)
+        self._history: deque[dict[str, Any]] = deque(maxlen=maxlen)
         self._lock = threading.Lock()
 
     def add(self, temp, hum, door="closed", light=False, car=False):
@@ -90,9 +94,30 @@ app = Flask(__name__)
 init_session_security(app)
 garage = SmartGarage()
 telemetry_history = TelemetryHistory()
-MEDIA_DIR = Path(__file__).parent.parent / "media"
-_seen_telemetry_nonces = deque(maxlen=1000)
+MEDIA_DIR = get_media_dir()
+_seen_telemetry_nonces: deque[str] = deque(maxlen=1000)
 _seen_nonces_lock = threading.Lock()
+
+
+def _get_server_port() -> int:
+    try:
+        return int(config.get("server", {}).get("port", 5000))
+    except (TypeError, ValueError):
+        return 5000
+
+
+def _get_json_dict() -> dict[str, Any]:
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _parse_int_field(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"Невірний числовий формат параметра '{field_name}'")
+    try:
+        return int(value)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"Невірний числовий формат параметра '{field_name}'") from exc
 
 
 def create_app(test_config=None, garage_instance=None):
@@ -169,18 +194,78 @@ def get_system_stats():
 
 @app.route("/")
 def index():
-    return render_template("index.html")
+    llm_model = str(config.get("llm", {}).get("model") or "google/gemini-3-flash-preview")
+    return render_template("index.html", llm_model=llm_model)
 
 
 @app.route("/dashboard")
 @app.route("/floor1")
 def dashboard():
-    return render_template("dashboard.html")
+    llm_model = str(config.get("llm", {}).get("model") or "google/gemini-3-flash-preview")
+    return render_template("dashboard.html", llm_model=llm_model)
+
+
+@app.route("/squad")
+def squad_hq():
+    llm_model = str(config.get("llm", {}).get("model") or "google/gemini-3-flash-preview")
+    return render_template("squad.html", llm_model=llm_model)
+
+
+@app.route("/api/squad/state", methods=["GET"])
+def squad_state():
+    board_payload: dict[str, Any] = {
+        "updated_at": round(time.time(), 3),
+        "bots": [],
+        "contracts": [],
+        "live_events": [],
+    }
+    try:
+        raw_board = get_squad_state()
+        if isinstance(raw_board, dict):
+            board_payload.update(raw_board)
+    except Exception:
+        pass
+
+    esp_online = False
+    door_state = "unknown"
+    light_state = False
+    try:
+        esp = getattr(garage, "esp32", None)
+        if esp is not None:
+            if hasattr(esp, "get_diagnostics"):
+                diag = esp.get_diagnostics()
+                if isinstance(diag, dict):
+                    esp_online = bool(diag.get("online", False))
+            st = getattr(esp, "state", None)
+            if isinstance(st, dict):
+                if not esp_online and "online" in st:
+                    esp_online = bool(st.get("online", False))
+                door_state = str(st.get("door", "unknown") or "unknown")
+                light_state = bool(st.get("light", False))
+    except Exception:
+        pass
+
+    llm_model = "google/gemini-3-flash-preview"
+    try:
+        llm_model = str(config.get("llm", {}).get("model") or "google/gemini-3-flash-preview")
+    except Exception:
+        pass
+
+    return jsonify({
+        "success": True,
+        **board_payload,
+        "garage": {
+            "esp32_online": esp_online,
+            "door": door_state,
+            "light": light_state,
+            "llm_model": llm_model,
+        },
+    })
 
 
 @app.after_request
 def add_no_cache_headers(response):
-    if request.path.startswith("/static/") or request.path in ("/", "/dashboard", "/floor1"):
+    if request.path.startswith("/static/") or request.path in ("/", "/dashboard", "/floor1", "/squad"):
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -208,6 +293,12 @@ def system_stats():
 @require_auth
 def toggle_light():
     state = garage.esp32.light_toggle()
+    if not getattr(garage.esp32, "last_command_ok", True):
+        return jsonify({
+            "success": False,
+            "light": garage.esp32.state.get("light", False) if hasattr(garage.esp32, "state") and isinstance(garage.esp32.state, dict) else False,
+            "error": "ESP32 офлайн або не вдалося перемкнути світло",
+        }), 503
     return jsonify({"success": True, "light": state})
 
 
@@ -217,42 +308,72 @@ def set_light():
     data = request.get_json(silent=True) or {}
     on = data.get("state", True)
     state = garage.esp32.light_on() if on else garage.esp32.light_off()
+    if not getattr(garage.esp32, "last_command_ok", True):
+        return jsonify({
+            "success": False,
+            "light": garage.esp32.state.get("light", False) if hasattr(garage.esp32, "state") and isinstance(garage.esp32.state, dict) else False,
+            "error": "ESP32 офлайн або не вдалося змінити стан світла",
+        }), 503
     return jsonify({"success": True, "light": state})
 
 
 @app.route("/api/device/light/zone/off", methods=["POST"])
 @require_auth
 def light_zone_off():
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     zone = data.get("zone", "main_light")
     if hasattr(garage, "turn_off_light_zone"):
-        ok = garage.turn_off_light_zone(zone)
-        return jsonify({"success": True, "zone": zone, "action": "off", "executed": ok})
+        ok = bool(garage.turn_off_light_zone(zone))
     elif hasattr(garage, "esp32") and garage.esp32:
-        ok = garage.esp32.light_off_zone(zone)
-        return jsonify({"success": True, "zone": zone, "action": "off", "executed": ok})
-    return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
+        ok = bool(garage.esp32.light_off_zone(zone))
+    else:
+        return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
+
+    if not ok:
+        return jsonify({
+            "success": False,
+            "zone": zone,
+            "action": "off",
+            "executed": False,
+            "error": "ESP32 офлайн або не вдалося вимкнути світло в зоні",
+        }), 503
+    return jsonify({"success": True, "zone": zone, "action": "off", "executed": True})
 
 
 @app.route("/api/device/zone/control", methods=["POST"])
 @require_auth
 def device_zone_control():
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     zone = data.get("zone", "main_light")
     action = data.get("action", "off")
     if hasattr(garage, "control_zone"):
-        ok = garage.control_zone(zone, action)
-        return jsonify({"success": True, "zone": zone, "action": action, "executed": ok})
+        ok = bool(garage.control_zone(zone, action))
     elif hasattr(garage, "esp32") and garage.esp32:
-        ok = garage.esp32.control_zone(zone, action)
-        return jsonify({"success": True, "zone": zone, "action": action, "executed": ok})
-    return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
+        ok = bool(garage.esp32.control_zone(zone, action))
+    else:
+        return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
+
+    if not ok:
+        return jsonify({
+            "success": False,
+            "zone": zone,
+            "action": action,
+            "executed": False,
+            "error": "ESP32 офлайн або не вдалося виконати команду зони",
+        }), 503
+    return jsonify({"success": True, "zone": zone, "action": action, "executed": True})
 
 
 @app.route("/api/device/fan/toggle", methods=["POST"])
 @require_auth
 def toggle_fan():
     state = garage.esp32.fan_toggle()
+    if not getattr(garage.esp32, "last_command_ok", True):
+        return jsonify({
+            "success": False,
+            "fan": garage.esp32.state.get("fan", False) if hasattr(garage.esp32, "state") and isinstance(garage.esp32.state, dict) else False,
+            "error": "ESP32 офлайн або не вдалося перемкнути вентиляцію",
+        }), 503
     return jsonify({"success": True, "fan": state})
 
 
@@ -323,7 +444,7 @@ def get_consolidated_floors_telemetry() -> dict[str, dict[str, Any]]:
     for fk in ("floor1", "floor2", "basement"):
         # 1. Base from host BLE
         base_payload = bt_floors.get(fk)
-        if not base_payload:
+        if not base_payload or (fk == "floor1" and not base_payload.get("installed")):
             base_payload = build_sensor_payload(
                 floor=fk,
                 name=default_names[fk],
@@ -541,8 +662,11 @@ def esp32_poll():
 @app.route("/api/rf/pair", methods=["POST"])
 @require_auth
 def rf_pair_start():
-    data = request.get_json(silent=True) or {}
-    duration = int(data.get("duration", 600))
+    data = _get_json_dict()
+    try:
+        duration = _parse_int_field(data.get("duration", 600), "duration")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.rf_pair(duration_sec=duration)
         return jsonify({"success": ok, "pairing": True, "duration_sec": duration})
@@ -579,8 +703,11 @@ def rf_diag_route():
 @app.route("/api/rf/learn/start", methods=["POST"])
 @require_auth
 def rf_learn_start_route():
-    data = request.get_json(silent=True) or {}
-    duration = int(data.get("duration", 600))
+    data = _get_json_dict()
+    try:
+        duration = _parse_int_field(data.get("duration", 600), "duration")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.rf_learn_start(duration_sec=duration)
         return jsonify({"success": ok, "learning": True, "duration_sec": duration})
@@ -617,30 +744,56 @@ def rf_mappings_get():
 @app.route("/api/rf/mappings", methods=["POST"])
 @require_auth
 def rf_mappings_set():
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     code = data.get("code")
     zone = data.get("zone")
     name = data.get("name", "")
     if not code or not zone:
         return jsonify({"success": False, "error": "Параметри 'code' та 'zone' є обов'язковими"}), 400
     try:
-        code_int = int(code)
-    except ValueError:
+        code_int = _parse_int_field(code, "code")
+    except (ValueError, TypeError):
         return jsonify({"success": False, "error": "Невірний числовий формат коду"}), 400
 
     if hasattr(garage, "esp32") and garage.esp32:
         try:
+            proto = _parse_int_field(data.get("protocol", 1), "protocol")
+            bits = _parse_int_field(data.get("bits", 24), "bits")
+            delay = _parse_int_field(data.get("delay", 320), "delay")
             ok = garage.esp32.set_rf_mapping(
                 code=code_int,
                 zone=zone,
                 name=name,
                 action="off",
-                protocol=int(data.get("protocol", 1)),
-                bits=int(data.get("bits", 24)),
-                delay=int(data.get("delay", 320))
+                protocol=proto,
+                bits=bits,
+                delay=delay
             )
-            return jsonify({"success": ok, "code": code_int, "zone": zone, "action": "off"})
-        except ValueError as ve:
+            relay_synced = False
+            if ok and data.get("sync_relay"):
+                rf_mgr = getattr(garage.esp32, "rf_manager", None)
+                if rf_mgr:
+                    r_id = f"relay_{zone}"
+                    existing = rf_mgr.relays.get(r_id, {})
+                    relay_synced = rf_mgr.set_relay(
+                        relay_id=r_id,
+                        zone=zone,
+                        name=existing.get("name") or "",
+                        code_on=code_int,
+                        code_off=code_int,
+                        protocol=proto,
+                        bits=bits,
+                        delay=delay,
+                        enabled=True,
+                    )
+            return jsonify({
+                "success": ok,
+                "code": code_int,
+                "zone": zone,
+                "action": "off",
+                "relay_synced": relay_synced
+            })
+        except (ValueError, TypeError) as ve:
             return jsonify({"success": False, "error": str(ve)}), 400
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
@@ -649,8 +802,8 @@ def rf_mappings_set():
 @require_auth
 def rf_mappings_delete(code_id):
     try:
-        code_int = int(code_id)
-    except ValueError:
+        code_int = _parse_int_field(code_id, "code_id")
+    except (ValueError, TypeError):
         return jsonify({"success": False, "error": "Невірний формат code_id"}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.delete_rf_mapping(code_int)
@@ -685,7 +838,10 @@ def rf_status_get():
 @app.route("/api/rf/activity", methods=["GET"])
 @require_auth
 def rf_activity_get():
-    limit = int(request.args.get("limit", 50))
+    try:
+        limit = _parse_int_field(request.args.get("limit", 50), "limit")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         activity = garage.esp32.get_rf_activity(limit=limit)
         metrics = garage.esp32.get_rf_metrics()
@@ -726,7 +882,7 @@ def rf_relays_get():
 @app.route("/api/rf/relays", methods=["POST"])
 @require_auth
 def rf_relays_set():
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     zone = data.get("zone")
     name = data.get("name", "")
     code_on = data.get("code_on")
@@ -735,25 +891,28 @@ def rf_relays_set():
     if not zone or code_on is None or code_off is None:
         return jsonify({"success": False, "error": "Параметри 'zone', 'code_on' та 'code_off' обов'язкові"}), 400
     try:
-        on_int = int(code_on)
-        off_int = int(code_off)
-    except ValueError:
+        on_int = _parse_int_field(code_on, "code_on")
+        off_int = _parse_int_field(code_off, "code_off")
+    except (ValueError, TypeError):
         return jsonify({"success": False, "error": "Невірний числовий формат кодів ON/OFF"}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         try:
+            proto = _parse_int_field(data.get("protocol", 1), "protocol")
+            bits = _parse_int_field(data.get("bits", 24), "bits")
+            delay = _parse_int_field(data.get("delay", 320), "delay")
             ok = garage.esp32.set_rf_relay(
                 relay_id=relay_id,
                 zone=zone,
                 name=name,
                 code_on=on_int,
                 code_off=off_int,
-                protocol=int(data.get("protocol", 1)),
-                bits=int(data.get("bits", 24)),
-                delay=int(data.get("delay", 320)),
+                protocol=proto,
+                bits=bits,
+                delay=delay,
                 enabled=bool(data.get("enabled", True))
             )
             return jsonify({"success": ok, "relay_id": relay_id, "zone": zone, "name": name})
-        except ValueError as ve:
+        except (ValueError, TypeError) as ve:
             return jsonify({"success": False, "error": str(ve)}), 400
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
@@ -770,7 +929,7 @@ def rf_relays_delete(relay_id):
 @app.route("/api/rf/relays/<relay_id>/test", methods=["POST"])
 @require_auth
 def rf_relays_test(relay_id):
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     action = data.get("action", "on")
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.test_rf_relay(relay_id, action=action)
@@ -781,9 +940,12 @@ def rf_relays_test(relay_id):
 @app.route("/api/rf/relays/<relay_id>/pair", methods=["POST"])
 @require_auth
 def rf_relays_pair(relay_id):
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     action = data.get("action", "on")
-    duration = int(data.get("duration", 15))
+    try:
+        duration = _parse_int_field(data.get("duration", 15), "duration")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.pair_rf_relay(relay_id, action=action, duration_sec=duration)
         return jsonify({"success": ok, "relay_id": relay_id, "action": action, "duration": duration})
@@ -793,14 +955,18 @@ def rf_relays_pair(relay_id):
 @app.route("/api/rf/transmit", methods=["POST"])
 @require_auth
 def rf_transmit_route():
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     code = data.get("code")
     if code is None:
         return jsonify({"success": False, "error": "Параметр 'code' обов'язковий"}), 400
     try:
-        code_int = int(code)
-    except ValueError:
-        return jsonify({"success": False, "error": "Невірний формат коду"}), 400
+        code_int = _parse_int_field(code, "code")
+        repeats = _parse_int_field(data.get("repeats", 10), "repeats")
+        protocol = _parse_int_field(data.get("protocol", 1), "protocol")
+        bits = _parse_int_field(data.get("bits", 24), "bits")
+        delay = _parse_int_field(data.get("delay", 320), "delay")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve) or "Невірний формат коду"}), 400
     zone = data.get("zone")
     action = data.get("action", "transmit")
     name = data.get("name", "")
@@ -810,10 +976,10 @@ def rf_transmit_route():
             zone=zone,
             action=action,
             name=name,
-            repeats=int(data.get("repeats", 10)),
-            protocol=int(data.get("protocol", 1)),
-            bits=int(data.get("bits", 24)),
-            delay=int(data.get("delay", 320))
+            repeats=repeats,
+            protocol=protocol,
+            bits=bits,
+            delay=delay
         )
         tx_info = getattr(garage.esp32, "last_rf_tx_result", {}) or {}
         tx_ok = bool(tx_info.get("tx_ok", ok))
@@ -862,12 +1028,12 @@ def bind_sensor_route():
     mac = data.get("mac")
     alias = data.get("alias")
     if not floor_key or not mac:
-        return jsonify({"success": False, "error": "floor and mac are required"}), 400
+        return jsonify({"success": False, "error": "Параметри 'floor' та 'mac' є обов'язковими"}), 400
 
     if hasattr(garage, "bt_sensors") and garage.bt_sensors:
         res = garage.bt_sensors.bind_sensor(floor_key, mac, alias)
         return jsonify({"success": res, "floor": floor_key, "mac": mac})
-    return jsonify({"success": False, "error": "Bluetooth sensor manager not initialized"}), 500
+    return jsonify({"success": False, "error": "Менеджер Bluetooth-датчиків не ініціалізовано"}), 500
 
 
 @app.route("/api/telemetry/history", methods=["GET"])
@@ -927,9 +1093,16 @@ def esp32_telemetry():
     ts = data.get("timestamp")
     if ts is not None:
         try:
+            if isinstance(ts, bool):
+                raise ValueError("bool timestamp")
             ts_float = float(ts)
-            if ts_float < now - 300.0 or ts_float > now + 60.0:
-                audit_log("esp32", "telemetry_stale_timestamp", "BLOCKED", {"ts": ts_float, "server_now": now, "ip": ip})
+            if not math.isfinite(ts_float) or ts_float < now - 300.0 or ts_float > now + 60.0:
+                audit_log(
+                    "esp32",
+                    "telemetry_stale_timestamp",
+                    "BLOCKED",
+                    {"ts": ts_float if math.isfinite(ts_float) else str(ts_float), "server_now": now, "ip": ip},
+                )
                 return jsonify({"success": False, "error": "Застаріла або некоректна мітка часу телеметрії"}), 400
         except (ValueError, TypeError):
             return jsonify({"success": False, "error": "Некоректний формат мітки часу"}), 400
@@ -941,73 +1114,24 @@ def esp32_telemetry():
         with _seen_nonces_lock:
             if nonce_str in _seen_telemetry_nonces:
                 audit_log("esp32", "telemetry_replay_detected", "BLOCKED", {"nonce": nonce_str, "ip": ip})
-                return jsonify({"success": False, "error": "Повторний запит телеметрії (replay attack detected)"}), 400
+                return jsonify({"success": False, "error": "Повторний запит телеметрії (виявлено повторну відправку)"}), 400
             _seen_telemetry_nonces.append(nonce_str)
 
-    # 5. Schema & Range validation
-    temp = data.get("temperature")
-    if temp is not None:
-        try:
-            t_val = float(temp)
-            if not (-50.0 <= t_val <= 100.0):
-                return jsonify({"success": False, "error": "Температура поза допустимим діапазоном (-50..100°C)"}), 400
-        except (ValueError, TypeError):
-            return jsonify({"success": False, "error": "Некоректне значення температури"}), 400
-
-    hum = data.get("humidity")
-    if hum is not None:
-        try:
-            h_val = float(hum)
-            if not (0.0 <= h_val <= 100.0):
-                return jsonify({"success": False, "error": "Вологість поза допустимим діапазоном (0..100%)"}), 400
-        except (ValueError, TypeError):
-            return jsonify({"success": False, "error": "Некоректне значення вологості"}), 400
-
-    bat = data.get("battery")
-    if bat is not None:
-        try:
-            b_val = float(bat)
-            if not (0.0 <= b_val <= 100.0):
-                return jsonify({"success": False, "error": "Рівень батареї поза допустимим діапазоном (0..100%)"}), 400
-        except (ValueError, TypeError):
-            return jsonify({"success": False, "error": "Некоректний рівень батареї"}), 400
-
-    floors = data.get("floors")
-    if isinstance(floors, dict):
-        for fk, fval in floors.items():
-            if isinstance(fval, dict):
-                ftemp = fval.get("temperature")
-                if ftemp is not None:
-                    try:
-                        ft_val = float(ftemp)
-                        if not (-50.0 <= ft_val <= 100.0):
-                            return jsonify({"success": False, "error": f"Температура для {fk} поза допустимим діапазоном"}), 400
-                    except (ValueError, TypeError):
-                        return jsonify({"success": False, "error": f"Некоректна температура для {fk}"}), 400
-                fhum = fval.get("humidity")
-                if fhum is not None:
-                    try:
-                        fh_val = float(fhum)
-                        if not (0.0 <= fh_val <= 100.0):
-                            return jsonify({"success": False, "error": f"Вологість для {fk} поза допустимим діапазоном"}), 400
-                    except (ValueError, TypeError):
-                        return jsonify({"success": False, "error": f"Некоректна вологість для {fk}"}), 400
-                fbat = fval.get("battery")
-                if fbat is not None:
-                    try:
-                        fb_val = float(fbat)
-                        if not (0.0 <= fb_val <= 100.0):
-                            return jsonify({"success": False, "error": f"Батарея для {fk} поза допустимим діапазоном"}), 400
-                    except (ValueError, TypeError):
-                        return jsonify({"success": False, "error": f"Некоректна батарея для {fk}"}), 400
+    # 5. Schema & Range validation (shared contract with ESP32Controller)
+    valid_payload, err_msg = validate_telemetry_payload(data)
+    if not valid_payload:
+        return jsonify({"success": False, "error": err_msg or "Некоректні дані телеметрії"}), 400
 
     success = garage.esp32.update_from_webhook(data, transport="http")
     if success:
         garage.automation.evaluate_telemetry(data)
         # Update cache from ESP32 BLE reading if present
-        if "floors" in data and hasattr(garage, "bt_sensors") and garage.bt_sensors:
+        floors_data = data.get("floors")
+        if isinstance(floors_data, dict) and hasattr(garage, "bt_sensors") and garage.bt_sensors:
             with garage.bt_sensors._lock:
-                for fk, fval in data["floors"].items():
+                for fk, fval in floors_data.items():
+                    if not isinstance(fval, dict):
+                        continue
                     mac = fval.get("mac")
                     if mac and mac in garage.bt_sensors.sensors:
                         s = garage.bt_sensors.sensors[mac]
@@ -1199,7 +1323,10 @@ def _scan_all_ble(duration: int = 15, only_new: bool = True) -> list:
 @app.route("/api/esp32/scan_ble", methods=["GET", "POST"])
 @require_auth
 def esp32_scan_ble():
-    duration = int(request.args.get("duration", 15))
+    try:
+        duration = _parse_int_field(request.args.get("duration", 15), "duration")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     if duration <= 0:
         duration = 10
     only_new = request.args.get("only_new", "true").lower() in ("true", "1", "yes")
@@ -1216,7 +1343,7 @@ def esp32_scan_ble():
 @require_auth
 def presence_status():
     if not hasattr(garage, "presence") or not garage.presence:
-        return jsonify({"success": False, "error": "Presence manager not available"}), 500
+        return jsonify({"success": False, "error": "Менеджер присутності недоступний"}), 500
     return jsonify({
         "success": True,
         "presence": garage.presence.get_status()
@@ -1227,8 +1354,11 @@ def presence_status():
 @require_auth
 def presence_log():
     if not hasattr(garage, "presence") or not garage.presence:
-        return jsonify({"success": False, "error": "Presence manager not available"}), 500
-    limit = int(request.args.get("limit", 50))
+        return jsonify({"success": False, "error": "Менеджер присутності недоступний"}), 500
+    try:
+        limit = _parse_int_field(request.args.get("limit", 50), "limit")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     return jsonify({
         "success": True,
         "log": garage.presence.get_log(limit=limit)
@@ -1239,9 +1369,12 @@ def presence_log():
 @require_auth
 def presence_report():
     if not hasattr(garage, "presence") or not garage.presence:
-        return jsonify({"success": False, "error": "Presence manager not available"}), 500
-    limit = int(request.args.get("limit", 100))
-    days = int(request.args.get("days", 7))
+        return jsonify({"success": False, "error": "Менеджер присутності недоступний"}), 500
+    try:
+        limit = _parse_int_field(request.args.get("limit", 100), "limit")
+        days = _parse_int_field(request.args.get("days", 7), "days")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     report = garage.presence.get_visitor_report(limit=limit, days=days)
     return jsonify({
         "success": True,
@@ -1253,11 +1386,11 @@ def presence_report():
 @require_auth
 def presence_register_device():
     if not hasattr(garage, "presence") or not garage.presence:
-        return jsonify({"success": False, "error": "Presence manager not available"}), 500
-    data = request.get_json(silent=True) or {}
+        return jsonify({"success": False, "error": "Менеджер присутності недоступний"}), 500
+    data = _get_json_dict()
     name = data.get("name")
     if not name:
-        return jsonify({"success": False, "error": "Name is required"}), 400
+        return jsonify({"success": False, "error": "Ім'я є обов'язковим"}), 400
 
     device_id = data.get("id") or name.lower().replace(" ", "_")
     item = garage.presence.register_device(
@@ -1282,11 +1415,11 @@ def presence_register_device():
 @require_auth
 def presence_update_device(device_id):
     if not hasattr(garage, "presence") or not garage.presence:
-        return jsonify({"success": False, "error": "Presence manager not available"}), 500
-    data = request.get_json(silent=True) or {}
+        return jsonify({"success": False, "error": "Менеджер присутності недоступний"}), 500
+    data = _get_json_dict()
     updated = garage.presence.update_device(device_id, **data)
     if updated is None:
-        return jsonify({"success": False, "error": "Device not found"}), 404
+        return jsonify({"success": False, "error": "Пристрій не знайдено"}), 404
     return jsonify({"success": True, "device": updated})
 
 
@@ -1294,7 +1427,7 @@ def presence_update_device(device_id):
 @require_auth
 def presence_remove_device(device_id):
     if not hasattr(garage, "presence") or not garage.presence:
-        return jsonify({"success": False, "error": "Presence manager not available"}), 500
+        return jsonify({"success": False, "error": "Менеджер присутності недоступний"}), 500
     removed = garage.presence.remove_device(device_id)
     return jsonify({"success": removed})
 
@@ -1303,8 +1436,11 @@ def presence_remove_device(device_id):
 @require_auth
 def presence_scan_and_record():
     if not hasattr(garage, "presence") or not garage.presence:
-        return jsonify({"success": False, "error": "Presence manager not available"}), 500
-    duration = int(request.args.get("duration", 15))
+        return jsonify({"success": False, "error": "Менеджер присутності недоступний"}), 500
+    try:
+        duration = _parse_int_field(request.args.get("duration", 15), "duration")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     if duration <= 0:
         duration = 10
     only_new = request.args.get("only_new", "true").lower() in ("true", "1", "yes")
@@ -1365,8 +1501,11 @@ def admin_logout():
 
 @app.route("/api/csrf", methods=["GET"])
 def get_csrf():
-    if session.get("authenticated"):
-        return jsonify({"success": True, "csrf_token": generate_csrf_token()})
+    from server.security.auth import is_web_pin_enforced
+    if session.get("authenticated") or (not app.config.get("TESTING") and not is_web_pin_enforced()):
+        session["authenticated"] = True
+        session.setdefault("login_time", time.time())
+        return jsonify({"success": True, "authenticated": True, "csrf_token": generate_csrf_token()})
     return jsonify({"success": False, "csrf_token": None}), 401
 
 
@@ -1384,7 +1523,7 @@ def trigger_scenario(name):
     }
     handler = handlers.get(name.lower())
     if not handler:
-        return jsonify({"success": False, "response": f"Unknown scenario: {name}"}), 400
+        return jsonify({"success": False, "response": f"Невідомий сценарій: {name}"}), 400
     success, msg = handler()
     return jsonify({"success": success, "response": msg})
 
@@ -1392,9 +1531,10 @@ def trigger_scenario(name):
 # --- MEDIA HUB & PROJECTOR API ---
 @app.route("/api/media/list", methods=["GET"])
 def media_list():
-    media_files = []
-    stream_files = []
+    media_files: list[dict[str, Any]] = []
+    stream_files: list[dict[str, Any]] = []
     local_ip = get_local_ip()
+    server_port = _get_server_port()
 
     if MEDIA_DIR.exists():
         for f in MEDIA_DIR.iterdir():
@@ -1415,7 +1555,7 @@ def media_list():
                     "modified": mtime,
                     "ext": f.suffix.lower(),
                     "is_stream": is_stream,
-                    "url": f"http://{local_ip}:5000/media/{f.name}"
+                    "url": f"http://{local_ip}:{server_port}/media/{f.name}"
                 }
                 if is_stream:
                     stream_files.append(item)
@@ -1493,7 +1633,7 @@ def media_play():
         url = data.get("url")
         if not url and filename:
             local_ip = get_local_ip()
-            url = f"http://{local_ip}:5000/media/{filename}"
+            url = f"http://{local_ip}:{_get_server_port()}/media/{filename}"
 
         if not url:
             return jsonify({"success": False, "response": "Не вказано файл або URL"}), 400
@@ -1509,6 +1649,7 @@ def media_play():
 
 
 @app.route("/api/media/control", methods=["POST"])
+@require_auth
 def media_control():
     try:
         data = request.get_json(silent=True) or {}
@@ -1575,6 +1716,7 @@ def projector_mirror():
 
 
 @app.route("/command", methods=["POST"])
+@require_auth
 def command():
     ip = get_client_ip()
     is_limited, wait_sec = command_rate_limiter.is_rate_limited(ip)
@@ -1585,13 +1727,13 @@ def command():
             "response": f"Забагато команд. Зачекайте {wait_sec} сек."
         }), 429
 
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
 
     command_text = data.get("command")
     if not command_text:
         return jsonify({
             "success": False,
-            "response": "Missing command"
+            "response": "Відсутня команда"
         }), 400
 
     import secrets
@@ -1639,19 +1781,31 @@ def command():
         else:
             effective_sid = f"api_{secrets.token_hex(16)}"
 
-    response = garage.router.execute(command_text, session_id=effective_sid)
+    if hasattr(garage, "speaker") and garage.speaker:
+        garage.speaker.set_defer_next_playback(True, fallback_delay_sec=6.0)
+
+    try:
+        response = garage.router.execute(command_text, session_id=effective_sid)
+    finally:
+        if hasattr(garage, "speaker") and garage.speaker and not garage.speaker.has_deferred_playback():
+            garage.speaker.cancel_defer_flag()
+
+    has_deferred = bool(hasattr(garage, "speaker") and garage.speaker and garage.speaker.has_deferred_playback())
+
     if not response:
         return jsonify({
             "success": True,
             "response": "",
             "ignored": True,
-            "session_id": effective_sid
+            "session_id": effective_sid,
+            "deferred_playback": has_deferred
         })
 
     return jsonify({
         "success": True,
         "response": response,
-        "session_id": effective_sid
+        "session_id": effective_sid,
+        "deferred_playback": has_deferred
     })
 
 
@@ -1670,12 +1824,23 @@ def voice_command():
             "response": "Відсутній текст голосової команди"
         }), 400
 
-    response = garage.process_voice_command(command_text, source=source)
+    if hasattr(garage, "speaker") and garage.speaker:
+        garage.speaker.set_defer_next_playback(True, fallback_delay_sec=6.0)
+
+    try:
+        response = garage.process_voice_command(command_text, source=source)
+    finally:
+        if hasattr(garage, "speaker") and garage.speaker and not garage.speaker.has_deferred_playback():
+            garage.speaker.cancel_defer_flag()
+
+    has_deferred = bool(hasattr(garage, "speaker") and garage.speaker and garage.speaker.has_deferred_playback())
+
     return jsonify({
         "success": True,
         "source": source,
         "command": command_text,
-        "response": response
+        "response": response,
+        "deferred_playback": has_deferred
     })
 
 
@@ -1801,6 +1966,7 @@ def voice_preview():
 
 
 @app.route("/api/voice/speak", methods=["POST"])
+@require_auth
 def voice_speak():
     """Server-side TTS announcement via neural TTS to Bluetooth/PipeWire output."""
     data = request.get_json(silent=True) or {}
@@ -1817,7 +1983,45 @@ def voice_speak():
     return jsonify({"success": True, "spoken": clean})
 
 
+def _ensure_speaker_target(data: dict[str, Any]) -> None:
+    """Switch active speaker via switch_speaker() if request targets a different speaker (by mac or floor)."""
+    if not hasattr(garage, "speaker") or not garage.speaker:
+        return
+    target = data.get("mac") or data.get("floor")
+    if not target:
+        return
+    target_str = str(target).strip()
+    if not target_str:
+        return
+    current_mac = str(getattr(garage.speaker, "mac", "") or "").upper().strip()
+    target_upper = target_str.upper()
+    resolved_mac = target_upper
+    if ":" not in target_upper and hasattr(garage.speaker, "get_configured_speakers"):
+        try:
+            for s in garage.speaker.get_configured_speakers():
+                if (
+                    str(s.get("floor", "")).upper() == target_upper
+                    or target_upper in str(s.get("name", "")).upper()
+                ):
+                    resolved_mac = str(s.get("mac", "")).upper().strip()
+                    break
+        except Exception:
+            pass
+    if resolved_mac != current_mac:
+        garage.speaker.switch_speaker(target_str)
+
+
 # --- BLUETOOTH SPEAKER API (JBL Clip 5) ---
+@app.route("/api/speaker/trigger_pending", methods=["POST"])
+@require_auth
+def speaker_trigger_pending():
+    """Trigger any deferred audio playback immediately after TTS speech completes."""
+    triggered = False
+    if hasattr(garage, "speaker") and garage.speaker:
+        triggered = bool(garage.speaker.trigger_deferred_playback())
+    return jsonify({"success": True, "triggered": triggered})
+
+
 @app.route("/api/speaker/status", methods=["GET"])
 def speaker_status():
     status = garage.speaker.get_status()
@@ -1828,11 +2032,22 @@ def speaker_status():
 @require_auth
 def speaker_connect():
     data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if mac and mac.upper() != garage.speaker.mac.upper():
-        ok = garage.speaker.switch_speaker(mac)
+    target = data.get("mac") or data.get("floor")
+    current_mac = str(getattr(garage.speaker, "mac", "") or "").upper().strip()
+    if target:
+        target_str = str(target).strip()
+        resolved_mac = target_str.upper()
+        if ":" not in resolved_mac and hasattr(garage.speaker, "get_configured_speakers"):
+            for s in garage.speaker.get_configured_speakers():
+                if str(s.get("floor", "")).upper() == resolved_mac or resolved_mac in str(s.get("name", "")).upper():
+                    resolved_mac = str(s.get("mac", "")).upper().strip()
+                    break
+        if resolved_mac != current_mac:
+            ok = garage.speaker.switch_speaker(target_str)
+        else:
+            ok = garage.speaker.connect(resolved_mac)
     else:
-        ok = garage.speaker.connect(mac)
+        ok = garage.speaker.connect(None)
     spk_name = garage.speaker.name or "Колонка"
     return jsonify({
         "success": ok,
@@ -1848,10 +2063,10 @@ def speaker_connect():
 @require_auth
 def speaker_switch():
     data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if not mac:
-        return jsonify({"success": False, "response": "Не вказано MAC-адресу колонки"}), 400
-    ok = garage.speaker.switch_speaker(mac)
+    target = data.get("mac") or data.get("floor")
+    if not target:
+        return jsonify({"success": False, "response": "Не вказано MAC-адресу або поверх колонки"}), 400
+    ok = garage.speaker.switch_speaker(str(target).strip())
     spk_name = garage.speaker.name or "Колонка"
     return jsonify({
         "success": ok,
@@ -1878,8 +2093,12 @@ def speaker_disconnect():
 @app.route("/api/speaker/volume", methods=["POST"])
 @require_auth
 def speaker_volume():
-    data = request.get_json(silent=True) or {}
-    val = data.get("value", data.get("volume", data.get("val", 33)))
+    data = _get_json_dict()
+    raw_val = data.get("value", data.get("volume", data.get("val", 33)))
+    try:
+        val = _parse_int_field(raw_val, "value")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
     ok = garage.speaker.set_volume(val)
     return jsonify({
         "success": ok,
@@ -1891,10 +2110,8 @@ def speaker_volume():
 @app.route("/api/speaker/play", methods=["POST"])
 @require_auth
 def speaker_play():
-    data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if mac:
-        garage.speaker.set_active_speaker(mac)
+    data = _get_json_dict()
+    _ensure_speaker_target(data)
     query = data.get("query") or data.get("filename") or ""
     query = query.strip()
     if not query:
@@ -1910,8 +2127,9 @@ def speaker_play():
 
 
 @app.route("/api/speaker/control", methods=["POST"])
+@require_auth
 def speaker_control():
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     action = data.get("action", "stop")
     if action == "stop":
         garage.speaker.stop()
@@ -1929,34 +2147,42 @@ def speaker_control():
         ok, p_title, t_title = garage.speaker.play_prev()
         return jsonify({"success": ok, "track_title": t_title, "response": f"Попередній: {t_title}" if ok else "Помилка перемикання"})
     elif action == "seek":
-        pos = data.get("position", 0)
-        ok = garage.speaker.seek(int(pos))
-        return jsonify({"success": ok, "position": pos, "response": f"Перемотано на {pos}с"})
+        try:
+            pos_int = _parse_int_field(data.get("position", 0), "position")
+        except (ValueError, TypeError) as ve:
+            return jsonify({"success": False, "error": str(ve)}), 400
+        ok = garage.speaker.seek(pos_int)
+        return jsonify({"success": ok, "position": pos_int, "response": f"Перемотано на {pos_int}с"})
     return jsonify({"success": False, "response": f"Невідома дія: {action}"}), 400
 
 
 @app.route("/api/speaker/seek", methods=["POST"])
 @require_auth
 def speaker_seek():
-    data = request.get_json(silent=True) or {}
+    data = _get_json_dict()
     pos = data.get("position")
     delta = data.get("delta")
 
     if not hasattr(garage, "speaker") or not garage.speaker:
         return jsonify({"success": False, "error": "Колонка недоступна"}), 500
 
-    if delta is not None:
-        st = garage.speaker.get_status()
-        current_elapsed = st.get("elapsed_seconds", 0)
-        pos = max(0, current_elapsed + int(delta))
+    try:
+        if delta is not None:
+            delta_int = _parse_int_field(delta, "delta")
+            st = garage.speaker.get_status()
+            current_elapsed = int(st.get("elapsed_seconds", 0) or 0)
+            pos_int = max(0, current_elapsed + delta_int)
+        elif pos is None:
+            return jsonify({"success": False, "error": "Не вказано позицію для перемотування"}), 400
+        else:
+            pos_int = _parse_int_field(pos, "position")
+    except (ValueError, TypeError) as ve:
+        return jsonify({"success": False, "error": str(ve)}), 400
 
-    if pos is None:
-        return jsonify({"success": False, "error": "Не вказано позицію для перемотування"}), 400
-
-    ok = garage.speaker.seek(int(pos))
+    ok = garage.speaker.seek(pos_int)
     return jsonify({
         "success": ok,
-        "position": int(pos),
+        "position": pos_int,
         "status": garage.speaker.get_status()
     })
 
@@ -1998,9 +2224,7 @@ def radio_search():
 @require_auth
 def radio_play():
     data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if mac:
-        garage.speaker.set_active_speaker(mac)
+    _ensure_speaker_target(data)
     url = data.get("url", "").strip()
     name = data.get("name", "Інтернет-радіо").strip()
     if not url:
@@ -2047,9 +2271,7 @@ def ytmusic_playlist_tracks(playlist_id):
 @require_auth
 def ytmusic_play():
     data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if mac and hasattr(garage, "speaker"):
-        garage.speaker.set_active_speaker(mac)
+    _ensure_speaker_target(data)
 
     playlist_id = data.get("playlist_id")
     track_id = data.get("track_id")
@@ -2122,9 +2344,7 @@ def ytmusic_play():
 @require_auth
 def ytmusic_next():
     data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if mac and hasattr(garage, "speaker"):
-        garage.speaker.set_active_speaker(mac)
+    _ensure_speaker_target(data)
     shuffle = data.get("shuffle")
 
     ok, p_title, t_title = garage.speaker.play_next(shuffle=shuffle)
@@ -2142,9 +2362,7 @@ def ytmusic_next():
 @require_auth
 def ytmusic_prev():
     data = request.get_json(silent=True) or {}
-    mac = data.get("mac")
-    if mac and hasattr(garage, "speaker"):
-        garage.speaker.set_active_speaker(mac)
+    _ensure_speaker_target(data)
     shuffle = data.get("shuffle")
 
     ok, p_title, t_title = garage.speaker.play_prev(shuffle=shuffle)
@@ -2185,7 +2403,8 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.DEBUG)
     logger = logging.getLogger(__name__)
     try:
-        app.run(host="0.0.0.0", port=5000, debug=False, use_reloader=False)
+        host = str(config.get("server", {}).get("host", "0.0.0.0"))
+        app.run(host=host, port=_get_server_port(), debug=False, use_reloader=False)
     except Exception:
         logger.error("Exception when running server:")
         logger.error(traceback.format_exc())

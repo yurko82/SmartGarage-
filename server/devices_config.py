@@ -56,3 +56,10 @@ def get_sensor_config(sensor_key: str) -> dict[str, Any]:
 
 def get_owner_mac() -> str:
     return get_devices_config().get("owner", {}).get("phone_mac", "").upper().strip()
+
+
+def get_projector_config() -> dict[str, Any]:
+    cfg = get_devices_config().get("projector", {})
+    if not isinstance(cfg, dict):
+        return {}
+    return cfg

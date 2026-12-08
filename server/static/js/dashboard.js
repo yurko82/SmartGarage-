@@ -22,10 +22,16 @@
             }
         }
         return origFetch(url, options).then(response => {
-            if (response.status === 401 && typeof url === 'string' && !url.includes('/api/admin/verify') && !url.includes('/api/admin/check')) {
-                if (typeof openDashPinModal === 'function') {
-                    openDashPinModal();
-                }
+            if (
+                response.status === 401 &&
+                typeof url === 'string' &&
+                !url.includes('/api/admin/verify') &&
+                !url.includes('/api/admin/login') &&
+                !url.includes('/api/admin/check') &&
+                !url.includes('/api/csrf')
+            ) {
+                sessionStorage.removeItem('sg_csrf_token');
+                window.dispatchEvent(new CustomEvent('sg:auth-required', { detail: { url } }));
             }
             return response;
         });
@@ -684,7 +690,19 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     playBrowserSpeechSynthesisDash(clean, fireEnded);
                 };
-                return currentTtsAudio.play();
+                currentTtsAudio.play().catch(playErr => {
+                    console.warn('[Dashboard TTS] Autoplay blocked or playback prevented by browser:', playErr.message);
+                    if ('speechSynthesis' in window) {
+                        playBrowserSpeechSynthesisDash(clean, fireEnded);
+                    } else {
+                        fetch('/api/voice/speak', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ text: clean })
+                        }).catch(e => console.warn('Server TTS speak_locally failed:', e));
+                        setTimeout(fireEnded, Math.min(Math.max(clean.length * 80, 1800), 5000));
+                    }
+                });
             })
             .catch(err => {
                 console.warn('[Dashboard TTS] Серверний синтез недоступний:', err.message);
@@ -1196,17 +1214,34 @@ document.addEventListener('DOMContentLoaded', () => {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(reqPayload)
             });
+            const data = await res.json().catch(() => ({}));
             if (res.status === 403) {
                 sessionStorage.removeItem('sg_session_id');
+                if (data && typeof data.error === 'string' && data.error.includes('CSRF')) {
+                    sessionStorage.removeItem('sg_csrf_token');
+                    window.dispatchEvent(new CustomEvent('sg:auth-required', { detail: { url: '/command' } }));
+                }
             }
-            const data = await res.json();
             if (data.session_id) {
                 sessionStorage.setItem('sg_session_id', data.session_id);
+            }
+            if (!res.ok) {
+                isProcessingCommand = false;
+                const errText = (data.response || data.error || `Помилка авторизації або запиту (HTTP ${res.status})`).trim();
+                if (dialogAiText) dialogAiText.textContent = errText;
+                if (voiceStatusText) {
+                    voiceStatusText.textContent = `🔒 ${errText}`;
+                    voiceStatusText.style.color = 'var(--accent-amber, #f59e0b)';
+                }
+                return;
             }
             const reply = (data.response || '').trim();
             if (!reply || data.ignored) {
                 // Сервер відхилив порожній або луновий запит
                 isProcessingCommand = false;
+                if (data.deferred_playback) {
+                    fetch('/api/speaker/trigger_pending', { method: 'POST' }).catch(() => {});
+                }
                 if (isContinuousWakeMode) {
                     setTimeout(() => {
                         if (!isSpeaking && !isProcessingCommand && isContinuousWakeMode) {
@@ -1238,6 +1273,9 @@ document.addEventListener('DOMContentLoaded', () => {
             speakText(reply, () => {
                 // Цей callback викликається ВИКЛЮЧНО ПІСЛЯ ТОГО, як озвучення ПОВНІСТЮ завершилося!
                 isProcessingCommand = false;
+                if (data.deferred_playback) {
+                    fetch('/api/speaker/trigger_pending', { method: 'POST' }).catch(() => {});
+                }
 
                 if (isFollowUpPrompt) {
                     // Система завершила свій запит «Що тобі потрібно?».
@@ -1497,9 +1535,15 @@ document.addEventListener('DOMContentLoaded', () => {
     let isVolumeDragging = false;
 
     // Speaker switching logic between JX-BT and JBL Clip 5
-    async function switchSpeaker(targetMac) {
+    async function switchSpeaker(targetMac, explicitFloor = null) {
         hapticFeedback();
-        const isJbl = targetMac === 'garage' || targetMac === 'jbl' || (typeof targetMac === 'string' && targetMac.toLowerCase().includes('jbl'));
+        const jblMacAttr = btnSpeakerJbl ? (btnSpeakerJbl.getAttribute('data-mac') || '').toUpperCase() : '';
+        const targetUpper = (targetMac || '').toUpperCase();
+        const isJbl = explicitFloor === 'garage'
+            || targetMac === 'garage'
+            || targetMac === 'jbl'
+            || (jblMacAttr && targetUpper === jblMacAttr)
+            || (typeof targetMac === 'string' && targetMac.toLowerCase().includes('jbl'));
         const targetBtn = isJbl ? btnSpeakerJbl : btnSpeakerJxbt;
         const otherBtn = isJbl ? btnSpeakerJxbt : btnSpeakerJbl;
         const name = isJbl ? 'JBL Clip 5 (Гараж)' : 'JX-BT (1-й поверх)';
@@ -1513,19 +1557,22 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         try {
+            const payload = (typeof targetMac === 'string' && targetMac.includes(':'))
+                ? { mac: targetMac }
+                : { floor: targetMac, mac: targetMac };
             const res = await fetch('/api/speaker/switch', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ mac: targetMac })
+                body: JSON.stringify(payload)
             });
             const data = await res.json();
-            if (data.success) {
+            if (res.ok && data.success) {
                 if (voiceStatusText) {
                     voiceStatusText.textContent = data.response || `Підключено: ${name}`;
                 }
             } else {
                 if (voiceStatusText) {
-                    voiceStatusText.textContent = `⚠️ ${data.response || 'Помилка перемикання'}`;
+                    voiceStatusText.textContent = `⚠️ ${data.response || data.error || 'Помилка перемикання'}`;
                     voiceStatusText.style.color = '#ef4444';
                 }
             }
@@ -1540,10 +1587,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (btnSpeakerJxbt) {
-        btnSpeakerJxbt.addEventListener('click', () => switchSpeaker('floor1'));
+        btnSpeakerJxbt.addEventListener('click', () => {
+            const target = btnSpeakerJxbt.getAttribute('data-mac') || btnSpeakerJxbt.getAttribute('data-floor') || 'floor1';
+            switchSpeaker(target, 'floor1');
+        });
     }
     if (btnSpeakerJbl) {
-        btnSpeakerJbl.addEventListener('click', () => switchSpeaker('garage'));
+        btnSpeakerJbl.addEventListener('click', () => {
+            const target = btnSpeakerJbl.getAttribute('data-mac') || btnSpeakerJbl.getAttribute('data-floor') || 'garage';
+            switchSpeaker(target, 'garage');
+        });
     }
 
     if (speakerSelect) {
@@ -1556,7 +1609,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnJblConnect) {
         btnJblConnect.addEventListener('click', async () => {
             hapticFeedback();
-            const targetMac = speakerSelect ? speakerSelect.value : undefined;
+            const targetMac = (speakerSelect && speakerSelect.value) ? speakerSelect.value : undefined;
             btnJblConnect.textContent = 'З\'єднання...';
             try {
                 const res = await fetch('/api/speaker/connect', {
@@ -1565,8 +1618,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     body: JSON.stringify(targetMac ? { mac: targetMac } : {})
                 });
                 const data = await res.json();
-                if (voiceStatusText) voiceStatusText.textContent = data.response;
-                if (ttsEnabled) speakText(data.response);
+                if (voiceStatusText) voiceStatusText.textContent = data.response || data.error || 'Команду виконано';
+                if (ttsEnabled && data.response) speakText(data.response);
                 fetchTelemetry();
             } catch (e) {
                 if (voiceStatusText) voiceStatusText.textContent = 'Помилка підключення до аудіосистеми';
@@ -2249,7 +2302,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // ESP32 Status Pill & Gateway Strip
                 const esp = st.esp32 || {};
                 const espOnline = !!(esp.online !== undefined ? esp.online : (st.online && st.transport !== 'none'));
-                const espHost = esp.host || st.wifi_ip || '192.168.100.114';
+                const espHost = esp.host || st.wifi_ip || '--';
                 const espSeenTime = esp.last_seen_time || '--:--';
                 const espSeenRel = esp.last_seen_relative || 'ніколи';
 
@@ -2274,6 +2327,32 @@ document.addEventListener('DOMContentLoaded', () => {
                 const spk = st.speaker || {};
                 const spkConnected = !!spk.connected;
                 const activeMac = (spk.mac || '').toUpperCase();
+
+                // Populate speakerSelect and switcher data-mac dynamically from backend speakers[]
+                if (Array.isArray(spk.speakers) && spk.speakers.length > 0) {
+                    const sJxbt = spk.speakers.find(s => s.floor === 'floor1' || (s.name && s.name.includes('JX-BT')));
+                    const sJbl = spk.speakers.find(s => s.floor === 'garage' || (s.name && s.name.includes('JBL')));
+                    if (btnSpeakerJxbt && sJxbt && sJxbt.mac) {
+                        btnSpeakerJxbt.setAttribute('data-mac', sJxbt.mac);
+                    }
+                    if (btnSpeakerJbl && sJbl && sJbl.mac) {
+                        btnSpeakerJbl.setAttribute('data-mac', sJbl.mac);
+                    }
+                    if (speakerSelect) {
+                        const desiredKey = spk.speakers.map(s => `${s.mac}|${s.name}|${s.floor}`).join(';');
+                        if (speakerSelect.dataset.speakersKey !== desiredKey) {
+                            speakerSelect.innerHTML = '';
+                            spk.speakers.forEach(s => {
+                                const opt = document.createElement('option');
+                                opt.value = s.mac || s.floor || '';
+                                const floorLabel = s.floor === 'floor1' ? '1-й поверх' : (s.floor === 'garage' ? 'Гараж' : (s.floor || ''));
+                                opt.textContent = `${s.name || s.mac}${floorLabel ? ' (' + floorLabel + ')' : ''}`;
+                                speakerSelect.appendChild(opt);
+                            });
+                            speakerSelect.dataset.speakersKey = desiredKey;
+                        }
+                    }
+                }
 
                 // Update segmented switcher buttons
                 if (btnSpeakerJxbt && btnSpeakerJbl) {
@@ -2315,8 +2394,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     jblStatusBadge.textContent = spkConnected ? 'Підключено' : 'Відключено';
                     jblStatusBadge.style.color = spkConnected ? 'var(--accent-cyan)' : 'var(--text-muted)';
                 }
-                if (speakerSelect && spk.mac && document.activeElement !== speakerSelect) {
-                    speakerSelect.value = spk.mac;
+                if (speakerSelect && activeMac && document.activeElement !== speakerSelect) {
+                    const matchOpt = Array.from(speakerSelect.options).find(o => o.value.toUpperCase() === activeMac);
+                    if (matchOpt) speakerSelect.value = matchOpt.value;
                 }
                 if (jblCardTitle && spk.name) {
                     jblCardTitle.textContent = `Аудіо: ${spk.name}`;
@@ -2502,6 +2582,11 @@ document.addEventListener('DOMContentLoaded', () => {
     function closeDashPinModal() {
         if (dashPinModal) dashPinModal.style.display = 'none';
     }
+
+    window.addEventListener('sg:auth-required', () => {
+        updateAuthUi(false);
+        openDashPinModal();
+    });
 
     if (btnDashAuth) {
         btnDashAuth.addEventListener('click', async () => {
@@ -3009,7 +3094,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 modalEsp32Transport.textContent = `Канал: ${st.transport || 'Немає'}`;
             }
             if (modalEsp32Ip) {
-                modalEsp32Ip.textContent = `${st.host || '192.168.100.114'}:${st.port || 80}`;
+                modalEsp32Ip.textContent = `${st.host || '--'}:${st.port || 80}`;
             }
             if (modalEsp32Ping) {
                 modalEsp32Ping.textContent = st.ping_ms !== null && st.ping_ms !== undefined ? `Затримка: ${st.ping_ms} мс` : 'Затримка: немає відповіді';
@@ -3173,7 +3258,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (data.result && data.result.online) {
                 alert(`✅ ESP32 на зв'язку!\nЧас відгуку (ping): ${data.result.latency_ms} мс\nХост: ${data.result.host}:${data.result.port}`);
             } else {
-                alert(`❌ ESP32 не відповідає у мережі!\nХост: ${data.result ? data.result.host : '192.168.100.114'}\nПомилка: ${data.result?.error || 'Таймаут підключення'}`);
+                alert(`❌ ESP32 не відповідає у мережі!\nХост: ${data.result && data.result.host ? data.result.host : '--'}\nПомилка: ${data.result?.error || 'Таймаут підключення'}`);
             }
             loadEsp32Diagnostics();
             fetchTelemetry();

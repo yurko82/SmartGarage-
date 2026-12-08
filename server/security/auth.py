@@ -170,7 +170,7 @@ def verify_pin_secure(input_pin: str) -> bool:
     expected = get_expected_pin()
     if not expected:
         return False
-    return hmac.compare_digest(str(input_pin).strip(), expected)
+    return hmac.compare_digest(str(input_pin).strip().encode("utf-8"), expected.encode("utf-8"))
 
 
 def get_expected_esp32_key() -> str | None:
@@ -191,14 +191,16 @@ def get_expected_esp32_key() -> str | None:
 
 def verify_esp32_auth() -> bool:
     """
-    Validates ESP32 device-to-server request via X-API-Key header,
-    Authorization Bearer token, or configured admin PIN.
+    Validates ESP32 device-to-server request via X-ESP32-Key header (preferred),
+    X-API-Key header (legacy), Authorization Bearer token, or configured admin PIN.
     Fails closed if unconfigured or mismatched.
     """
     expected_esp32_key = get_expected_esp32_key()
 
-    # 1. Header X-API-Key
-    client_key = request.headers.get("X-API-Key", "").strip()
+    # 1. Preferred header X-ESP32-Key, with fallback to legacy X-API-Key
+    client_key = request.headers.get("X-ESP32-Key", "").strip()
+    if not client_key:
+        client_key = request.headers.get("X-API-Key", "").strip()
 
     # 2. Authorization: Bearer
     if not client_key:
@@ -212,7 +214,11 @@ def verify_esp32_auth() -> bool:
         if isinstance(body, dict):
             client_key = str(body.get("api_key", "")).strip()
 
-    if client_key and expected_esp32_key and hmac.compare_digest(client_key, expected_esp32_key):
+    if (
+        client_key
+        and expected_esp32_key
+        and hmac.compare_digest(client_key.encode("utf-8"), expected_esp32_key.encode("utf-8"))
+    ):
         return True
 
     # Also accept configured ADMIN_PIN
@@ -253,13 +259,24 @@ def generate_csrf_token() -> str:
     return session["csrf_token"]
 
 
+def is_web_pin_enforced() -> bool:
+    """
+    Returns True only when explicit PIN authentication is enforced
+    (via REQUIRE_WEB_PIN=true or strict security test headers/flags).
+    Default local/Tailscale garage web UI runs passwordless.
+    """
+    return bool(
+        request.headers.get("X-Enforce-Auth") == "true"
+        or (current_app and current_app.config.get("STRICT_AUTH"))
+        or request.headers.get("X-Unauthenticated")
+        or os.getenv("REQUIRE_WEB_PIN", "").lower() in ("true", "1", "yes")
+    )
+
+
 def require_auth(f):
     """
     Decorator for state-changing, private, or control endpoints.
-    Allows:
-    1. Authenticated session with valid CSRF token.
-    2. Bearer token / X-Admin-PIN header matching configured PIN.
-    3. Testing mode when testing_auth_bypass is explicitly requested.
+    Runs passwordless by default unless REQUIRE_WEB_PIN=true or strict auth testing is requested.
     """
     @wraps(f)
     def decorated_function(*args, **kwargs):
@@ -279,13 +296,9 @@ def require_auth(f):
             audit_log("web", f"auth_direct_{request.endpoint}", "SUCCESS", {"ip": ip}, cid, "api_token")
             return f(*args, **kwargs)
 
-        # 2. Testing mode support: allow legacy tests unless strict auth is explicitly tested
-        if current_app.config.get("TESTING"):
-            if request.headers.get("X-Enforce-Auth") == "true" or current_app.config.get("STRICT_AUTH"):
-                # Strict authentication testing mode: fall through to real session & token checks
-                pass
-            elif not request.headers.get("X-Unauthenticated"):
-                return f(*args, **kwargs)
+        # 2. Passwordless default web mode (unless REQUIRE_WEB_PIN or strict test header is set)
+        if not is_web_pin_enforced():
+            return f(*args, **kwargs)
 
         # 3. Session-based Cookie authorization
         is_authenticated = session.get("authenticated") is True
@@ -319,7 +332,11 @@ def require_auth(f):
                 data = request.get_json(silent=True) or {}
                 client_csrf = data.get("csrf_token")
 
-            if not expected_csrf or not client_csrf or not hmac.compare_digest(str(client_csrf), str(expected_csrf)):
+            if (
+                not expected_csrf
+                or not client_csrf
+                or not hmac.compare_digest(str(client_csrf).encode("utf-8"), str(expected_csrf).encode("utf-8"))
+            ):
                 audit_log("web", f"csrf_failed_{request.endpoint}", "BLOCKED", {"ip": ip}, cid)
                 return jsonify({
                     "success": False,

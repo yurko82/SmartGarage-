@@ -113,28 +113,23 @@ class TestTTSNormalizer(unittest.TestCase):
         self.assertTrue(res.endswith(".") or res.endswith("..."))
 
 
-class TestTTSAudioCache(unittest.TestCase):
+class TestTTSAudioCache:
     """Тести кешу аудіофайлів з обмеженням TTL та місткості."""
 
-    def setUp(self):
-        self.test_cache_dir = Path("/tmp/test_smartgarage_tts_cache")
-        if self.test_cache_dir.exists():
-            shutil.rmtree(self.test_cache_dir)
+    @pytest.fixture(autouse=True)
+    def _init_cache(self, tmp_path):
+        self.test_cache_dir = tmp_path / "tts_cache"
         self.cache = TTSAudioCache(
             cache_dir=self.test_cache_dir,
             ttl_seconds=2,      # 2 секунди для швидкого тесту
             max_items=3,        # малий ліміт для тесту витіснення
         )
 
-    def tearDown(self):
-        if self.test_cache_dir.exists():
-            shutil.rmtree(self.test_cache_dir)
-
     def test_put_and_get(self):
         data = b"MP3_FAKE_DATA_12345"
         self.cache.put("edge", "uk-UA-PolinaNeural", "Привіт", data, "audio/mpeg")
         cached = self.cache.get("edge", "uk-UA-PolinaNeural", "Привіт", "audio/mpeg")
-        self.assertEqual(cached, data)
+        assert cached == data
 
     def test_expired_file_is_evicted(self):
         data = b"MP3_EXPIRED_DATA"
@@ -142,7 +137,7 @@ class TestTTSAudioCache(unittest.TestCase):
         # Чекаємо закінчення TTL (2 секунди)
         time.sleep(2.1)
         cached = self.cache.get("edge", "uk-UA-PolinaNeural", "Тимчасовий", "audio/mpeg")
-        self.assertIsNone(cached)
+        assert cached is None
 
     def test_max_capacity_enforcement(self):
         # Записуємо 5 файлів при ліміті 3
@@ -151,7 +146,7 @@ class TestTTSAudioCache(unittest.TestCase):
             time.sleep(0.05)
 
         files = list(self.test_cache_dir.glob("*.mp3"))
-        self.assertLessEqual(len(files), 4)
+        assert len(files) <= 4
 
 
 class TestHeyGenTTSProvider(unittest.TestCase):
@@ -273,34 +268,29 @@ class TestElevenLabsTTSProvider(unittest.TestCase):
             provider.synthesize("Тест")
 
 
-class TestTTSManagerAndFallbackChain(unittest.TestCase):
+class TestTTSManagerAndFallbackChain:
     """Тести менеджера TTS та автоматичного переходу на резервний провайдер (fallback)."""
 
-    def setUp(self):
-        self.test_cache_dir = Path("/tmp/test_sg_mgr_cache")
-        if self.test_cache_dir.exists():
-            shutil.rmtree(self.test_cache_dir)
+    @pytest.fixture(autouse=True)
+    def _init_manager(self, tmp_path):
+        self.test_cache_dir = tmp_path / "mgr_cache"
         self.manager = TTSManager(
             active_provider="heygen",
             fallback_provider="edge",
             cache_dir=self.test_cache_dir,
         )
 
-    def tearDown(self):
-        if self.test_cache_dir.exists():
-            shutil.rmtree(self.test_cache_dir)
-
     def test_empty_text_raises_error(self):
-        with self.assertRaises(TTSError):
+        with pytest.raises(TTSError):
             self.manager.synthesize("")
-        with self.assertRaises(TTSError):
+        with pytest.raises(TTSError):
             self.manager.synthesize("    ")
 
     def test_disabled_tts_raises_error(self):
         self.manager.enabled = False
-        with self.assertRaises(TTSError) as ctx:
+        with pytest.raises(TTSError) as ctx:
             self.manager.synthesize("Світло увімкнено")
-        self.assertIn("вимкнено", str(ctx.exception))
+        assert "вимкнено" in str(ctx.value)
 
     def test_fallback_when_primary_missing_api_key(self):
         """HeyGen без ключа -> автоматичний fallback на Edge TTS."""
@@ -318,10 +308,10 @@ class TestTTSManagerAndFallbackChain(unittest.TestCase):
 
         res = self.manager.synthesize("Ворота зачинено", provider_name="heygen")
 
-        self.assertTrue(res.fallback_used)
-        self.assertEqual(res.provider, "edge")
-        self.assertEqual(res.audio_bytes, b"EDGE_FALLBACK_AUDIO")
-        self.assertIn("не сконфігурований", res.fallback_reason)
+        assert res.fallback_used
+        assert res.provider == "edge"
+        assert res.audio_bytes == b"EDGE_FALLBACK_AUDIO"
+        assert res.fallback_reason is not None and "не сконфігурований" in res.fallback_reason
 
     def test_fallback_when_primary_rate_limited(self):
         """ElevenLabs повертає 429 -> автоматичний fallback на Edge TTS."""
@@ -345,9 +335,9 @@ class TestTTSManagerAndFallbackChain(unittest.TestCase):
 
         res = self.manager.synthesize("Світло увімкнено", provider_name="elevenlabs")
 
-        self.assertTrue(res.fallback_used)
-        self.assertEqual(res.provider, "edge")
-        self.assertIn("429 Too Many Requests", res.fallback_reason)
+        assert res.fallback_used
+        assert res.provider == "edge"
+        assert res.fallback_reason is not None and "429 Too Many Requests" in res.fallback_reason
 
     def test_cache_hit_on_subsequent_request(self):
         mock_edge = MagicMock()
@@ -363,14 +353,14 @@ class TestTTSManagerAndFallbackChain(unittest.TestCase):
 
         # 1-й запит (генерація + кешування)
         res1 = self.manager.synthesize("Тестова фраза", provider_name="edge")
-        self.assertFalse(res1.cached)
-        self.assertEqual(mock_edge.synthesize.call_count, 1)
+        assert not res1.cached
+        assert mock_edge.synthesize.call_count == 1
 
         # 2-й запит з тим самим текстом (повернення з кешу без виклику провайдера)
         res2 = self.manager.synthesize("Тестова фраза", provider_name="edge")
-        self.assertTrue(res2.cached)
-        self.assertEqual(res2.audio_bytes, b"EDGE_AUDIO_CACHED_TEST")
-        self.assertEqual(mock_edge.synthesize.call_count, 1)
+        assert res2.cached
+        assert res2.audio_bytes == b"EDGE_AUDIO_CACHED_TEST"
+        assert mock_edge.synthesize.call_count == 1
 
 
 class TestWebAppTTSEndpoints(unittest.TestCase):

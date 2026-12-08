@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -21,17 +22,74 @@ from server.sensors.freshness import (
 
 logger = logging.getLogger(__name__)
 
+serial: Any
 try:
-    import serial
+    import serial as _serial_mod
+    serial = _serial_mod
 except ImportError:
     serial = None
 
+paho_mqtt: Any
 try:
-    import paho.mqtt.client as paho_mqtt
+    import paho.mqtt.client as _paho_mqtt
+    paho_mqtt = _paho_mqtt
     MQTT_AVAILABLE = True
 except ImportError:
     paho_mqtt = None
     MQTT_AVAILABLE = False
+
+
+def validate_telemetry_payload(data: Any) -> tuple[bool, str | None]:
+    """
+    Спільна валідація діапазонів та структури телеметрії ESP32 (для HTTP та MQTT).
+    Повертає (True, None) при успіху або (False, текст_помилки_українською).
+    """
+    if not isinstance(data, dict):
+        return False, "Некоректний формат JSON"
+
+    def _check_num(val: Any, low: float, high: float, label: str, range_msg: str) -> str | None:
+        if val is None or isinstance(val, bool):
+            if isinstance(val, bool):
+                return f"Некоректне значення {label}"
+            return None
+        try:
+            fval = float(val)
+        except (ValueError, TypeError):
+            return f"Некоректне значення {label}"
+        if not math.isfinite(fval) or not (low <= fval <= high):
+            return range_msg
+        return None
+
+    err = _check_num(data.get("temperature"), -50.0, 100.0, "температури", "Температура поза допустимим діапазоном (-50..100°C)")
+    if err:
+        return False, err
+
+    err = _check_num(data.get("humidity"), 0.0, 100.0, "вологості", "Вологість поза допустимим діапазоном (0..100%)")
+    if err:
+        return False, err
+
+    err = _check_num(data.get("battery"), 0.0, 100.0, "рівня батареї", "Рівень батареї поза допустимим діапазоном (0..100%)")
+    if err:
+        return False, err
+
+    if "floors" in data and data["floors"] is not None:
+        floors = data["floors"]
+        if not isinstance(floors, dict):
+            return False, "Поле floors має бути словником (dict)"
+        for fk, fval in floors.items():
+            if not isinstance(fval, dict):
+                return False, f"Некоректний формат даних для {fk}"
+            err = _check_num(fval.get("temperature"), -50.0, 100.0, f"температури для {fk}", f"Температура для {fk} поза допустимим діапазоном")
+            if err:
+                return False, err
+            err = _check_num(fval.get("humidity"), 0.0, 100.0, f"вологості для {fk}", f"Вологість для {fk} поза допустимим діапазоном")
+            if err:
+                return False, err
+            err = _check_num(fval.get("battery"), 0.0, 100.0, f"батареї для {fk}", f"Батарея для {fk} поза допустимим діапазоном")
+            if err:
+                return False, err
+
+    return True, None
 
 
 def format_relative_time(ts: float | None) -> str:
@@ -72,10 +130,11 @@ class ESP32Controller:
     Веде журнал активності, відстежує стан підключення та реальні часові мітки опитування BLE-датчиків.
     """
 
-    def __init__(self, host=None, port=None, serial_port=None, baudrate=115200, mode=None):
+    def __init__(self, host=None, port=None, serial_port=None, baudrate=115200, mode=None, api_key=None):
         cfg = config.get("esp32", {}) if isinstance(config, dict) else {}
         self.host = host or cfg.get("host", "192.168.100.114")
         self.port = port or cfg.get("port", 80)
+        self.api_key: str | None = api_key or cfg.get("api_key")
 
         raw_iface = cfg.get("interface")
         self.interface = raw_iface if is_interface_up(raw_iface) else None
@@ -91,14 +150,19 @@ class ESP32Controller:
         self._network_thread = None
         self._mqtt_client = None
         self._mqtt_thread = None
-        self.last_ble_scan_results = None
+        self._esp32_mqtt_online: bool | None = None
+        self._active_scan_devices: dict[str, dict[str, Any]] = {}
+        self.last_ble_scan_results: list[dict[str, Any]] | None = None
         self.last_ping_ms: float | None = None
         self._rf_tx_event = threading.Event()
-        self.last_rf_tx_result = None
+        self.last_rf_tx_result: dict[str, Any] | None = None
+        self.last_command_ok: bool = True
+        self.on_telemetry_callback: Any = None
+        self.mqtt_topic_prefix = "smartgarage"
 
         # Журнал активності та статистика
-        self.activity_logs = deque(maxlen=200)
-        self.stats = {
+        self.activity_logs: deque[dict[str, Any]] = deque(maxlen=200)
+        self.stats: dict[str, Any] = {
             "polls_total": 0,
             "polls_success": 0,
             "polls_failed": 0,
@@ -166,8 +230,79 @@ class ESP32Controller:
             if event_type == "rf" or status in ("warning", "error"):
                 logger.info("[%s] %s: %s", event_type.upper(), title, message)
 
+    def _handle_mqtt_message(self, topic: str, payload: str, topic_prefix: str | None = None) -> None:
+        """Обробка вхідного MQTT-повідомлення від ESP32."""
+        prefix = topic_prefix or self.mqtt_topic_prefix or "smartgarage"
+        try:
+            payload = (payload or "").strip()
+            if topic == f"{prefix}/esp32/status":
+                is_online = (payload.lower() == "online")
+                self._esp32_mqtt_online = is_online
+                with self._lock:
+                    was_online = self.state.get("online", False)
+                    # Не вимикаємо статус, якщо контролер активно працює через USB Serial
+                    if not is_online and (self._serial and self._serial.is_open):
+                        pass
+                    else:
+                        self.state["online"] = is_online
+                        if is_online:
+                            self.state["transport"] = "mqtt"
+                            self.state["last_seen"] = time.time()
+                        elif self.state.get("transport") == "mqtt":
+                            self.state["transport"] = "none"
+                if is_online and not was_online:
+                    self.log_event("connection", "success", "ESP32 онлайн (MQTT)", "Контролер підключився до MQTT брокера", {"topic": topic})
+                elif not is_online and was_online and not (self._serial and self._serial.is_open):
+                    self.log_event("connection", "warning", "ESP32 офлайн (MQTT LWT)", "Брокер зафіксував втрату зв'язку з ESP32", {"topic": topic})
+            elif topic == f"{prefix}/esp32/telemetry":
+                self._esp32_mqtt_online = True
+                data = json.loads(payload)
+                self.update_from_webhook(data, transport="mqtt")
+            elif topic == f"{prefix}/rf/rx":
+                try:
+                    rf_data = json.loads(payload)
+                    code = int(rf_data.get("code", 0))
+                    bits = int(rf_data.get("bits", 24))
+                    proto = int(rf_data.get("proto", rf_data.get("protocol", 1)))
+                    delay = int(rf_data.get("delay", 320))
+                    if code > 0 and hasattr(self, "rf_manager") and self.rf_manager:
+                        hex_val = rf_data.get("hex") or hex(code).upper().replace("X", "x")
+                        rf_info = {
+                            "code": code,
+                            "hex": hex_val,
+                            "bits": bits,
+                            "protocol": proto,
+                            "delay": delay,
+                            "timestamp": time.time(),
+                            "mode": "mqtt",
+                        }
+                        with self._lock:
+                            self.state["last_rf_sniffed"] = rf_info
+                        res = self.rf_manager.process_rf_event(rf_info, callback_zone_off=self.light_off_zone)
+                        log_msg = f"Код: {code} ({hex_val}) | Біти: {bits} | Протокол: {proto} | Затримка: {delay} мкс"
+                        if res.get("status") == "executed":
+                            self.log_event("rf", "success", f"💡 Вимкнено {res.get('zone')} за RF-кнопкою (MQTT)!", log_msg, rf_info)
+                        elif res.get("status") == "learning":
+                            self.log_event("rf", "info", "📡 Захоплено сигнал у режимі навчання (MQTT)", log_msg, rf_info)
+                        elif res.get("status") != "deduplicated":
+                            self.log_event("rf", "info", "📡 Перехоплено 433 МГц радіосигнал (MQTT)", log_msg, rf_info)
+                except Exception as e:
+                    logger.debug("Error handling MQTT RF RX: %s", e)
+            elif topic.startswith(f"{prefix}/relay/") and topic.endswith("/state"):
+                parts = topic.split("/")
+                if len(parts) >= 4:
+                    zone = parts[2]
+                    is_on = (payload.upper() in ("ON", "1", "TRUE"))
+                    with self._lock:
+                        if zone in ("main_light", "light", "garage_light"):
+                            self.state["light"] = is_on
+                        elif zone in ("basement_fan", "fan"):
+                            self.state["fan"] = is_on
+        except Exception as e:
+            self.log_event("error", "error", "Помилка обробки повідомлення MQTT", str(e))
+
     def _start_mqtt_worker(self):
-        """Запуск фонового MQTT підписника для моніторингу статусу ESP32."""
+        """Запуск фонового MQTT підписника для моніторигу статусу ESP32."""
         try:
             mqtt_cfg = config.get("mqtt", {}) if isinstance(config, dict) else {}
             if not mqtt_cfg.get("enabled", True):
@@ -178,6 +313,7 @@ class ESP32Controller:
             username = mqtt_cfg.get("username", "smartgarage")
             password = os.getenv("MQTT_PASSWORD") or mqtt_cfg.get("password")
             topic_prefix = mqtt_cfg.get("topic_prefix", "smartgarage")
+            self.mqtt_topic_prefix = topic_prefix
 
             client = paho_mqtt.Client(client_id=f"SmartGarage-ESP32Mon-{str(uuid.uuid4())[:6]}")
             if username and password:
@@ -187,33 +323,12 @@ class ESP32Controller:
                 if rc == 0:
                     cli.subscribe(f"{topic_prefix}/esp32/status", qos=1)
                     cli.subscribe(f"{topic_prefix}/esp32/telemetry", qos=1)
+                    cli.subscribe(f"{topic_prefix}/rf/rx", qos=1)
+                    cli.subscribe(f"{topic_prefix}/relay/+/state", qos=1)
 
             def on_message(cli, userdata, msg):
-                try:
-                    payload = msg.payload.decode("utf-8", errors="ignore").strip()
-                    if msg.topic == f"{topic_prefix}/esp32/status":
-                        is_online = (payload.lower() == "online")
-                        with self._lock:
-                            was_online = self.state.get("online", False)
-                            # Не вимикаємо статус, якщо контролер активно працює через USB Serial
-                            if not is_online and (self._serial and self._serial.is_open):
-                                pass
-                            else:
-                                self.state["online"] = is_online
-                                if is_online:
-                                    self.state["transport"] = "mqtt"
-                                    self.state["last_seen"] = time.time()
-                                elif self.state.get("transport") == "mqtt":
-                                    self.state["transport"] = "none"
-                        if is_online and not was_online:
-                            self.log_event("connection", "success", "ESP32 онлайн (MQTT)", "Контролер підключився до MQTT брокера", {"topic": msg.topic})
-                        elif not is_online and was_online and not (self._serial and self._serial.is_open):
-                            self.log_event("connection", "warning", "ESP32 офлайн (MQTT LWT)", "Брокер зафіксував втрату зв'язку з ESP32", {"topic": msg.topic})
-                    elif msg.topic == f"{topic_prefix}/esp32/telemetry":
-                        data = json.loads(payload)
-                        self.update_from_webhook(data, transport="mqtt")
-                except Exception as e:
-                    self.log_event("error", "error", "Помилка обробки повідомлення MQTT", str(e))
+                payload = msg.payload.decode("utf-8", errors="ignore").strip()
+                self._handle_mqtt_message(msg.topic, payload, topic_prefix=topic_prefix)
 
             client.on_connect = on_connect
             client.on_message = on_message
@@ -230,6 +345,28 @@ class ESP32Controller:
             self._mqtt_thread.start()
         except Exception as e:
             self.log_event("error", "warning", "Не вдалося ініціалізувати MQTT монітор", str(e))
+
+    def _can_use_mqtt(self) -> bool:
+        """Чи доступний сам контролер ESP32 через MQTT-брокер (не лише локальний клієнт)."""
+        if not self._mqtt_client or not self._mqtt_client.is_connected():
+            return False
+        if self._esp32_mqtt_online is False:
+            return False
+        if self.state.get("transport") == "serial" and not self._esp32_mqtt_online:
+            return False
+        return True
+
+    def _publish_mqtt(self, topic: str, payload: Any, qos: int = 1, retain: bool = False) -> bool:
+        """Публікація повідомлення в MQTT брокер з обробкою винятків."""
+        if not self._mqtt_client or not self._mqtt_client.is_connected():
+            return False
+        try:
+            body = json.dumps(payload) if isinstance(payload, (dict, list)) else str(payload)
+            info = self._mqtt_client.publish(topic, body, qos=qos, retain=retain)
+            return bool(info.rc == paho_mqtt.MQTT_ERR_SUCCESS if paho_mqtt else True)
+        except Exception as e:
+            logger.debug("MQTT publish error to %s: %s", topic, e)
+            return False
 
     def _start_network_worker(self):
         if self._network_thread and self._network_thread.is_alive():
@@ -378,7 +515,7 @@ class ESP32Controller:
             return None
 
         # 1. Спроба декодування PWM (EV1527, PT2262 тощо)
-        best_result = None
+        best_result: dict[str, Any] | None = None
         for offset in (1, 2, 0):
             for invert in (False, True):
                 code = 0
@@ -409,7 +546,7 @@ class ESP32Controller:
 
                 if bits >= 16 and (valid or bits >= 20):
                     avg_delay = int(sum(shorters) / len(shorters)) if shorters else 320
-                    result = {
+                    result: dict[str, Any] = {
                         "code": code,
                         "hex": hex(code).upper().replace("X", "x"),
                         "bits": bits,
@@ -420,10 +557,10 @@ class ESP32Controller:
                     }
                     if valid and bits in (24, 20, 32):
                         return result
-                    if best_result is None or bits > best_result["bits"]:
+                    if best_result is None or bits > int(best_result["bits"]):
                         best_result = result
 
-        if best_result and best_result.get("valid") and best_result.get("bits", 0) >= 16:
+        if best_result and best_result.get("valid") and int(best_result.get("bits", 0)) >= 16:
             return best_result
 
         # 2. Спроба адаптивного декодування Manchester (пульти з рівними півтактами ~110..220 мкс)
@@ -639,7 +776,7 @@ class ESP32Controller:
                             m_sync = re.search(r"sync=(\d+)", line)
                             sync_val = int(m_sync.group(1)) if m_sync else 0
                             decoded = self._decode_raw_rf_timings(timings, sync_val)
-                            if decoded:
+                            if decoded and decoded.get("mode") != "raw_fingerprint":
                                 code_val = decoded["code"]
                                 hex_val = decoded["hex"]
                                 bits_val = decoded["bits"]
@@ -753,7 +890,7 @@ class ESP32Controller:
 
     def _send_serial_command(self, cmd: str) -> bool:
         with self._lock:
-            if self.mode == "mock" or os.environ.get("TESTING"):
+            if self.mode == "mock":
                 return True
             if not getattr(self, "_serial_handshake_verified", False):
                 return False
@@ -770,7 +907,7 @@ class ESP32Controller:
         """
         Активна перевірка доступності ESP32 у мережі з вимірюванням затримки (ping).
         """
-        if self.mode == "mock" or os.environ.get("TESTING"):
+        if self.mode == "mock":
             return {"online": True, "latency_ms": 1.2, "host": self.host, "port": self.port, "transport": "mock"}
 
         if self._serial and self._serial.is_open:
@@ -825,15 +962,29 @@ class ESP32Controller:
         res = self.check_connection(timeout=timeout)
         return bool(res.get("online"))
 
+    def _get_esp32_api_key(self) -> str | None:
+        if getattr(self, "api_key", None):
+            return str(self.api_key).strip()
+        try:
+            from server.security.auth import get_expected_esp32_key
+            return get_expected_esp32_key()
+        except Exception:
+            env_key = os.getenv("ESP32_API_KEY")
+            return env_key.strip() if env_key else None
+
     def _send_request(self, endpoint, data=None, method="GET", timeout=2.5):
-        if self.mode == "mock" or os.environ.get("TESTING"):
+        if self.mode == "mock":
             return None
         url = f"http://{self.host}:{self.port}{endpoint}"
+        esp32_key = self._get_esp32_api_key()
 
         # 1. Primary: urllib.request
         try:
             body = json.dumps(data).encode("utf-8") if data else None
             headers = {"Connection": "close"}
+            if esp32_key:
+                headers["X-ESP32-Key"] = esp32_key
+                headers["X-API-Key"] = esp32_key
             if data:
                 headers["Content-Type"] = "application/json"
             req = urllib.request.Request(url, data=body, headers=headers, method=method)
@@ -855,6 +1006,8 @@ class ESP32Controller:
                     "--connect-timeout", str(max(1, int(timeout))),
                     "--max-time", str(max(2, int(timeout) + 1))
                 ]
+                if esp32_key:
+                    cmd.extend(["-H", f"X-ESP32-Key: {esp32_key}", "-H", f"X-API-Key: {esp32_key}"])
                 if method == "POST":
                     cmd.extend(["-X", "POST"])
                     if data:
@@ -892,35 +1045,69 @@ class ESP32Controller:
     # --- LIGHTS ---
     def light_on(self):
         with self._lock:
+            if self._can_use_mqtt() and (
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/main_light/set", "ON") or
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:LIGHT_ON")
+            ):
+                self.last_command_ok = True
+                self.state["light"] = True
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "mqtt"
+                self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (MQTT)")
+                return True
+
             if self._send_serial_command("CMD:LIGHT_ON"):
+                self.last_command_ok = True
                 self.state["light"] = True
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (Serial)")
                 return True
 
             remote = self._send_request("/api/light/on", method="POST")
-            if remote and "light" in remote:
-                self.state["light"] = bool(remote["light"])
-            else:
-                self.state["light"] = True
-            self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (HTTP)")
-            return self.state["light"]
+            if isinstance(remote, dict) and remote.get("status") != "error":
+                self.last_command_ok = True
+                self.state["light"] = bool(remote.get("light", True))
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "http"
+                self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (HTTP)")
+                return bool(self.state["light"])
+
+            self.last_command_ok = False
+            self.log_event("command", "error", "Керування освітленням", "ESP32 офлайн або повернув помилку (light_on)")
+            return False
 
     def light_off(self):
         with self._lock:
+            if self._can_use_mqtt() and (
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/main_light/set", "OFF") or
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:LIGHT_OFF")
+            ):
+                self.last_command_ok = True
+                self.state["light"] = False
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "mqtt"
+                self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (MQTT)")
+                return False
+
             if self._send_serial_command("CMD:LIGHT_OFF"):
+                self.last_command_ok = True
                 self.state["light"] = False
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (Serial)")
                 return False
 
             remote = self._send_request("/api/light/off", method="POST")
-            if remote and "light" in remote:
-                self.state["light"] = bool(remote["light"])
-            else:
-                self.state["light"] = False
-            self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (HTTP)")
-            return self.state["light"]
+            if isinstance(remote, dict) and remote.get("status") != "error":
+                self.last_command_ok = True
+                self.state["light"] = bool(remote.get("light", False))
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "http"
+                self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (HTTP)")
+                return bool(self.state["light"])
+
+            self.last_command_ok = False
+            self.log_event("command", "error", "Керування освітленням", "ESP32 офлайн або повернув помилку (light_off)")
+            return False
 
     def light_toggle(self):
         with self._lock:
@@ -939,21 +1126,23 @@ class ESP32Controller:
 
             if zone_norm in ("main_light", "garage", "floor1", "light"):
                 if act_norm == "on":
-                    return self.light_on()
+                    return bool(self.light_on())
                 else:
                     self.light_off()
                     self._send_serial_command("CMD:LIGHT:MAIN:OFF")
-                    return True
+                    return bool(self.last_command_ok)
 
             elif zone_norm in ("main_fan", "garage_fan"):
                 if act_norm == "on":
-                    return self.fan_on()
+                    return bool(self.fan_on())
                 else:
-                    return self.fan_off()
+                    self.fan_off()
+                    return bool(self.last_command_ok)
 
             elif zone_norm in ("all", "all_lights", "всі", "все"):
                 if act_norm == "off":
                     self.light_off()
+                    ok_main = bool(self.last_command_ok)
                     self._send_serial_command("CMD:LIGHT:MAIN:OFF")
                     self._send_serial_command("CMD:LIGHT:BASEMENT:OFF")
                     self._send_serial_command("CMD:LIGHT:FLOOR2:OFF")
@@ -961,10 +1150,10 @@ class ESP32Controller:
                         if hasattr(self, "rf_manager"):
                             r = self.rf_manager.get_relay_by_zone(z)
                             if r:
-                                self.rf_transmit(r["code_off"], zone=z, action="off", name=r.get("name"))
-                    return True
+                                self.rf_transmit(r["code_off"], zone=z, action="off", name=str(r.get("name") or ""))
+                    return ok_main or (self.mode == "mock")
                 else:
-                    return self.light_on()
+                    return bool(self.light_on())
 
             # Обробка зон через RfManager та радіореле 433 МГц
             relay = None
@@ -973,7 +1162,7 @@ class ESP32Controller:
 
             if relay:
                 code = relay["code_on"] if act_norm == "on" else relay["code_off"]
-                name = relay.get("name", zone_norm)
+                name = str(relay.get("name") or zone_norm)
                 ok = self.rf_transmit(
                     code=code,
                     zone=zone_norm,
@@ -1023,8 +1212,9 @@ class ESP32Controller:
             else:
                 self.log_event("command", "warning", f"Невідома зона '{zone}'", f"Виконується дія за замовчуванням: {act_norm}")
                 if act_norm == "off":
-                    return self.light_off()
-                return self.light_on()
+                    self.light_off()
+                    return bool(self.last_command_ok)
+                return bool(self.light_on())
 
     def light_off_zone(self, zone: str) -> bool:
         """
@@ -1055,15 +1245,26 @@ class ESP32Controller:
         with self._lock:
             self.last_rf_tx_result = None
 
-        ok = self._send_serial_command(f"CMD:RF_SEND:{c_int}")
-        logger.info("RF_SEND dispatched to serial: code=%s, ok=%s", c_int, ok)
+        ok = False
+        used_mqtt = False
+        d_us = int(delay) if delay else 320
+        mqtt_payload = {"code": c_int, "repeats": repeats}
+        if d_us != 320:
+            mqtt_payload["delay"] = d_us
+        if self._can_use_mqtt() and self._publish_mqtt(f"{self.mqtt_topic_prefix}/rf/tx", mqtt_payload):
+            ok = True
+            used_mqtt = True
+            logger.info("RF_SEND dispatched to MQTT: code=%s, delay=%s", c_int, d_us)
+        elif self._send_serial_command(f"CMD:RF_SEND:{c_int}:{d_us}"):
+            ok = True
+            logger.info("RF_SEND dispatched to serial: code=%s, delay=%s, ok=%s", c_int, d_us, ok)
 
-        # Очікування відповіді від ESP32 або емуляція в mock/testing
-        tx_ok = ok
-        tx_state = 0x13 if ok else 0x01
-        rx_restored = ok
+        # Очікування відповіді від ESP32 або емуляція в mock / pending_mqtt
+        tx_ok: bool = ok
+        tx_state: int | None = 0x13 if ok else 0x01
+        rx_restored: bool | None = ok
 
-        if self.mode == "mock" or os.environ.get("TESTING"):
+        if self.mode == "mock":
             tx_ok = True
             tx_state = 0x13
             rx_restored = True
@@ -1074,6 +1275,20 @@ class ESP32Controller:
                     "rx_restored": True,
                     "rf_sent": c_int,
                     "status": "ok",
+                    "time": time.time(),
+                }
+        elif used_mqtt:
+            tx_ok = True
+            tx_state = None
+            rx_restored = None
+            with self._lock:
+                self.last_rf_tx_result = {
+                    "tx_ok": True,
+                    "tx_state": None,
+                    "rx_restored": None,
+                    "rf_sent": c_int,
+                    "status": "pending_mqtt",
+                    "transport": "mqtt",
                     "time": time.time(),
                 }
         elif ok:
@@ -1097,10 +1312,12 @@ class ESP32Controller:
                         "time": time.time(),
                     }
 
-        is_success = bool(ok and tx_ok and rx_restored)
+        is_success = bool(ok and tx_ok and (rx_restored is not False))
         log_status = "info" if is_success else "error"
         log_title = f"📡 Передача 433 МГц: {desc}"
-        log_msg = f"Код: {c_int} ({hex_code}) | Дія: {action.upper()} | TX: {'OK' if tx_ok else 'FAIL'} (state={tx_state}) | RX: {'OK' if rx_restored else 'FAIL'}"
+        state_label = f"0x{tx_state:02X}" if isinstance(tx_state, int) else ("pending_mqtt" if used_mqtt else str(tx_state))
+        rx_label = "OK" if rx_restored is True else ("PENDING" if rx_restored is None else "FAIL")
+        log_msg = f"Код: {c_int} ({hex_code}) | Дія: {action.upper()} | TX: {'OK' if tx_ok else 'FAIL'} (state={state_label}) | RX: {rx_label}"
         self.log_event("rf", log_status, log_title, log_msg, {
             "code": c_int,
             "hex": hex_code,
@@ -1119,7 +1336,7 @@ class ESP32Controller:
                 zone=zone,
                 zone_title=desc,
                 status="success" if is_success else "error",
-                details=f"Команда {action.upper()} для {desc} (tx_ok={tx_ok}, state={tx_state}, rx_restored={rx_restored})",
+                details=f"Команда {action.upper()} для {desc} (tx_ok={tx_ok}, state={state_label}, rx_restored={rx_restored})",
                 protocol=protocol,
                 bits=bits,
                 delay=delay
@@ -1210,7 +1427,7 @@ class ESP32Controller:
                     code=code,
                     zone=relay.get("zone"),
                     action=action.lower(),
-                    name=relay.get("name"),
+                    name=str(relay.get("name") or ""),
                     protocol=relay.get("protocol", 1),
                     bits=relay.get("bits", 24),
                     delay=relay.get("delay", 320)
@@ -1291,9 +1508,10 @@ class ESP32Controller:
                 19: ("TX", "Передача в ефір", "primary"),
                 22: ("TXFIFO_UNDERFLOW", "Помилка буфера TX", "danger"),
             }
+            marc_key = int(marc_raw) if isinstance(marc_raw, (int, float)) else -1
             marc_info = marc_states.get(
-                marc_raw,
-                (f"0x{marc_raw:02X}" if marc_raw is not None else "--", "Невідомий стан", "secondary"),
+                marc_key,
+                (f"0x{marc_key:02X}" if isinstance(marc_raw, int) else "--", "Невідомий стан", "secondary"),
             )
 
             # Точний динамічний розрахунок робочої частоти за регістрами FREQ[2..0]
@@ -1404,35 +1622,69 @@ class ESP32Controller:
     # --- FAN / VENTILATION ---
     def fan_on(self):
         with self._lock:
+            if self._can_use_mqtt() and (
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/basement_fan/set", "ON") or
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:FAN_ON")
+            ):
+                self.last_command_ok = True
+                self.state["fan"] = True
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "mqtt"
+                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (MQTT)")
+                return True
+
             if self._send_serial_command("CMD:FAN_ON"):
+                self.last_command_ok = True
                 self.state["fan"] = True
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (Serial)")
                 return True
 
             remote = self._send_request("/api/fan/on", method="POST")
-            if remote and "fan" in remote:
-                self.state["fan"] = bool(remote["fan"])
-            else:
-                self.state["fan"] = True
-            self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (HTTP)")
-            return self.state["fan"]
+            if isinstance(remote, dict) and remote.get("status") != "error":
+                self.last_command_ok = True
+                self.state["fan"] = bool(remote.get("fan", True))
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "http"
+                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (HTTP)")
+                return bool(self.state["fan"])
+
+            self.last_command_ok = False
+            self.log_event("command", "error", "Керування вентиляцією", "ESP32 офлайн або повернув помилку (fan_on)")
+            return False
 
     def fan_off(self):
         with self._lock:
+            if self._can_use_mqtt() and (
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/basement_fan/set", "OFF") or
+                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:FAN_OFF")
+            ):
+                self.last_command_ok = True
+                self.state["fan"] = False
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "mqtt"
+                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (MQTT)")
+                return False
+
             if self._send_serial_command("CMD:FAN_OFF"):
+                self.last_command_ok = True
                 self.state["fan"] = False
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (Serial)")
                 return False
 
             remote = self._send_request("/api/fan/off", method="POST")
-            if remote and "fan" in remote:
-                self.state["fan"] = bool(remote["fan"])
-            else:
-                self.state["fan"] = False
-            self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (HTTP)")
-            return self.state["fan"]
+            if isinstance(remote, dict) and remote.get("status") != "error":
+                self.last_command_ok = True
+                self.state["fan"] = bool(remote.get("fan", False))
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "http"
+                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (HTTP)")
+                return bool(self.state["fan"])
+
+            self.last_command_ok = False
+            self.log_event("command", "error", "Керування вентиляцією", "ESP32 офлайн або повернув помилку (fan_off)")
+            return False
 
     def fan_toggle(self):
         with self._lock:
@@ -1451,7 +1703,9 @@ class ESP32Controller:
         Чітко розділяє sample_timestamp (час фізичного виміру на сенсорі),
         heartbeat_timestamp (час зв'язку/отримання payload) та last_known_* значення.
         """
-        if not isinstance(telemetry_dict, dict):
+        valid_payload, err_msg = validate_telemetry_payload(telemetry_dict)
+        if not valid_payload:
+            self.log_event("telemetry", "warning", "Відхилено некоректну телеметрію", err_msg or "Невалідний формат")
             return False
 
         now = time.time()
@@ -1483,6 +1737,19 @@ class ESP32Controller:
                         f_online = bool(fval.get("online", False))
                         f_temp = fval.get("temperature")
                         f_hum = fval.get("humidity")
+                        if f_hum is not None:
+                            try:
+                                f_hum_val = float(f_hum)
+                                if f_hum_val > 100.0:
+                                    # Відновлення оригінального 8-бітного байту вологості, якщо ESP32 помилково зчитав 16-біт
+                                    rec = round(f_hum_val * 100) & 0xFF
+                                    if 0 <= rec <= 100:
+                                        f_hum = float(rec)
+                                    else:
+                                        f_hum = min(100.0, max(0.0, f_hum_val))
+                                    fval["humidity"] = f_hum
+                            except (ValueError, TypeError):
+                                pass
                         f_bat = fval.get("battery")
                         mac = fval.get("mac", "")
 

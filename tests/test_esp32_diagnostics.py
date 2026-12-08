@@ -230,6 +230,44 @@ class TestESP32Diagnostics(unittest.TestCase):
             self.assertIsNone(data["rf_status"])
             self.assertEqual(data.get("data"), "unavailable")
 
+    def test_mqtt_publish_and_dispatch(self):
+        from unittest.mock import MagicMock
+        mock_mqtt = MagicMock()
+        mock_mqtt.is_connected.return_value = True
+        mock_info = MagicMock()
+        mock_info.rc = 0
+        mock_mqtt.publish.return_value = mock_info
+
+        # In mode != mock
+        self.controller.mode = "real"
+        self.controller._mqtt_client = mock_mqtt
+
+        # Test _publish_mqtt
+        ok = self.controller._publish_mqtt("smartgarage/test", {"a": 1})
+        self.assertTrue(ok)
+        mock_mqtt.publish.assert_called_with("smartgarage/test", '{"a": 1}', qos=1, retain=False)
+
+        # Test light_on via MQTT
+        res = self.controller.light_on()
+        self.assertTrue(res)
+        self.assertTrue(self.controller.state["light"])
+        self.assertEqual(self.controller.state["transport"], "mqtt")
+
+        # Test light_off via MQTT
+        res_off = self.controller.light_off()
+        self.assertFalse(res_off)
+        self.assertFalse(self.controller.state["light"])
+
+        # Test fan_on and fan_off via MQTT
+        self.assertTrue(self.controller.fan_on())
+        self.assertTrue(self.controller.state["fan"])
+        self.assertFalse(self.controller.fan_off())
+        self.assertFalse(self.controller.state["fan"])
+
+        # Test rf_transmit via MQTT
+        self.assertTrue(self.controller.rf_transmit(12345, repeats=5))
+        mock_mqtt.publish.assert_any_call("smartgarage/rf/tx", '{"code": 12345, "repeats": 5}', qos=1, retain=False)
+
 
 if __name__ == "__main__":
     unittest.main()

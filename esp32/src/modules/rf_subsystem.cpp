@@ -1,7 +1,9 @@
 volatile unsigned long g_rf_edge_count = 0;
+volatile bool g_ignore_rf_irq = false;
 #include <SPI.h>
 #include "rf_subsystem.h"
 #include "gate_controller.h"
+#include "network_manager.h"
 
 RfSubsystem rfSubsystem;
 
@@ -353,19 +355,25 @@ void RfSubsystem::disableReceive() {
     mySwitch.disableReceive();
 }
 
-RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats) {
+RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats, unsigned int pulseLength) {
     RfTxResult res;
     if (!cc1101Available) return res;
+    if (pulseLength < 100 || pulseLength > 1000) pulseLength = RF_PULSE_LENGTH;
     disableReceive();
-
-    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x2E); // GDO0 = High-Z Input
-    pinMode(pin_gdo0, OUTPUT);
-    digitalWrite(pin_gdo0, LOW);
+    pinMode(pin_gdo0, INPUT);
 
     bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x36); // SIDLE
     delayMicroseconds(500);
+    // Переконуємось у налаштуваннях ASK/OOK TX (як у SmartRC-CC1101)
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x0D); // IOCFG0: 0x0D (у режимі TX автоматично стає входом)
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x08, 0x32); // PKTCTRL0: Async serial mode
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x12, 0x30); // MDMCFG2: ASK/OOK
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x22, 0x11); // FREND0: PA_POWER = 1
+    const uint8_t paTable[8] = {0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    bitbangWriteBurst(pin_csn, pin_sck, pin_mosi, pin_miso, 0x3E, paTable, 8);
+
     bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x35); // STX
-    delayMicroseconds(800);
+    delayMicroseconds(1000);
 
     // R4.1: перевірка MARCSTATE після STX: 0x13 = TX
     uint8_t marc_tx = bitbangReadStatus(pin_csn, pin_sck, pin_mosi, pin_miso, 0x35) & 0x1F;
@@ -374,7 +382,7 @@ RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats) {
 
     if (res.tx_ok) {
         mySwitch.enableTransmit(pin_gdo0);
-        mySwitch.setPulseLength(RF_PULSE_LENGTH);
+        mySwitch.setProtocol(1, pulseLength);
         mySwitch.setRepeatTransmit(repeats);
         mySwitch.send(code, 24);
         mySwitch.disableTransmit();
@@ -382,6 +390,7 @@ RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats) {
         Serial.printf("[RF433] Помилка TX: MARCSTATE=0x%02X замість 0x13\n", marc_tx);
     }
 
+    pinMode(pin_gdo0, INPUT);
     enableReceive();
 
     // R4.2: перевірка повернення в RX (0x0D) протягом 100 мс
@@ -456,13 +465,17 @@ int RfSubsystem::getLearningRemainingSec() const {
 }
 
 String RfSubsystem::getDiagnosticsJson() {
+    // Ігноруємо переривання GDO0 на час SPI-читання без detachInterrupt (щоб не ламати ISR ESP32-S3)
+    g_ignore_rf_irq = true;
+
     // Тест біт-бенг запису та читання
     bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x06, 0x42); // PKTLEN = 0x42
     uint8_t bb_tw = bitbangRead(pin_csn, pin_sck, pin_mosi, pin_miso, 0x06);
 
     byte ver = bitbangReadStatus(pin_csn, pin_sck, pin_mosi, pin_miso, 0x31);
     byte marc = bitbangReadStatus(pin_csn, pin_sck, pin_mosi, pin_miso, 0x35) & 0x1F;
-    int rssi = -138;
+    byte rssiRaw = bitbangReadStatus(pin_csn, pin_sck, pin_mosi, pin_miso, 0x34);
+    int rssi = (rssiRaw >= 128) ? ((int)rssiRaw - 256) / 2 - 74 : ((int)rssiRaw / 2) - 74;
     int gdo0 = digitalRead(pin_gdo0);
     unsigned long edges = g_rf_edge_count;
 
@@ -486,10 +499,29 @@ String RfSubsystem::getDiagnosticsJson() {
     byte frend0 = bitbangRead(pin_csn, pin_sck, pin_mosi, pin_miso, 0x22);
     byte mcsm1 = bitbangRead(pin_csn, pin_sck, pin_mosi, pin_miso, 0x17);
 
-    char buf[384];
+    // Апаратна перевірка дроту GDO0 -> GPIO 7: примусово ставимо 1 (0x6F) і 0 (0x2F), потім повертаємо 0x0D
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x6F);
+    delayMicroseconds(20);
+    int gdo0_hi = digitalRead(pin_gdo0);
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x2F);
+    delayMicroseconds(20);
+    int gdo0_lo = digitalRead(pin_gdo0);
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x0D);
+    int gdo0_wire_ok = (gdo0_hi == 1 && gdo0_lo == 0) ? 1 : 0;
+
+    // Якщо CC1101 вилетів з RX (наприклад, у IDLE MARC=1), негайно повертаємо у RX
+    if (marc != 0x0D) {
+        bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x36); // SIDLE
+        bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x3A); // SFRX
+        enableReceive();
+        marc = bitbangReadStatus(pin_csn, pin_sck, pin_mosi, pin_miso, 0x35) & 0x1F;
+    }
+    g_ignore_rf_irq = false;
+
+    char buf[420];
     snprintf(buf, sizeof(buf),
-             "{\"diag\":\"spi_active\",\"ver\":\"0x%02X\",\"marc\":%d,\"rssi\":%d,\"gdo0\":%d,\"edges\":%lu,\"bb_tw\":%d,\"f\":[%d,%d,%d],\"m2\":%d,\"pk0\":%d,\"io0\":%d,\"csn\":%d,\"mosi\":%d,\"sck\":%d,\"miso\":%d,\"patable\":\"%s\",\"agc2\":%d,\"agc1\":%d,\"agc0\":%d,\"frend0\":%d,\"mcsm1\":%d}",
-             ver, marc, rssi, gdo0, edges, (int)bb_tw, freq2, freq1, freq0, mdmcfg2, pktctrl0, iocfg0, pin_csn, pin_mosi, pin_sck, pin_miso,
+             "{\"diag\":\"spi_active\",\"ver\":\"0x%02X\",\"marc\":%d,\"rssi\":%d,\"gdo0\":%d,\"gdo0_wire\":%d,\"edges\":%lu,\"bb_tw\":%d,\"f\":[%d,%d,%d],\"m2\":%d,\"pk0\":%d,\"io0\":%d,\"csn\":%d,\"mosi\":%d,\"sck\":%d,\"miso\":%d,\"patable\":\"%s\",\"agc2\":%d,\"agc1\":%d,\"agc0\":%d,\"frend0\":%d,\"mcsm1\":%d}",
+             ver, marc, rssi, gdo0, gdo0_wire_ok, edges, (int)bb_tw, freq2, freq1, freq0, mdmcfg2, pktctrl0, iocfg0, pin_csn, pin_mosi, pin_sck, pin_miso,
              patableHex, agc2, agc1, agc0, frend0, mcsm1);
     return String(buf);
 }
@@ -519,16 +551,17 @@ void RfSubsystem::update() {
 
     if (!cc1101Available) return;
 
-    // 3. Захист від переповнення RX FIFO (раз на 10 сек)
+    // 3. Захист від виходу з RX (IDLE/OVERFLOW/UNDERFLOW) раз на 10 сек
     if (!rfPairingActive && (now - lastRxKeepAlive >= 10000)) {
         lastRxKeepAlive = now;
-        byte marc = ccSpiReadStatus(pin_csn, pin_miso, 0x35) & 0x1F;
-        // 0x11 = RXFIFO_OVERFLOW, 0x16 = TXFIFO_UNDERFLOW
-        if (marc == 0x11 || marc == 0x16) {
-            ccSpiStrobe(pin_csn, pin_miso, 0x36); // SIDLE
-            ccSpiStrobe(pin_csn, pin_miso, 0x3A); // SFRX
+        g_ignore_rf_irq = true;
+        byte marc = bitbangReadStatus(pin_csn, pin_sck, pin_mosi, pin_miso, 0x35) & 0x1F;
+        if (marc != 0x0D) {
+            bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x36); // SIDLE
+            bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x3A); // SFRX
             enableReceive();
         }
+        g_ignore_rf_irq = false;
     }
 
     // 4. Декодування через RCSwitch
@@ -541,6 +574,7 @@ void RfSubsystem::update() {
         g_rf_raw_capture.ready = false;
 
         if (val != 0) {
+            netManager.publishRfRx(val, bits, proto, delayVal);
             Serial.printf("[RF_RX] Код: %lu (0x%lX) | Біти: %u | Протокол: %u | Затримка: %u\n", val, val, bits, proto, delayVal);
             if (rfLearningActive) {
                 Serial.printf("[RF_LEARN] {\"code\":%lu,\"hex\":\"0x%lX\",\"bits\":%u,\"proto\":%u,\"delay\":%u,\"mode\":\"rcswitch\"}\n",
@@ -659,6 +693,7 @@ void RfSubsystem::update() {
         }
 
         if (decodeSuccess) {
+            netManager.publishRfRx(decodedCode, decodedBits, 1, avgDelay);
             Serial.printf("[RF_RX_ADAPTIVE] Код: %lu (0x%lX) | Біти: %u | Протокол: 1 | Затримка: %u | Синхропауза: %u\n",
                           decodedCode, decodedCode, decodedBits, avgDelay, sync);
             if (rfLearningActive) {

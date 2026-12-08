@@ -46,7 +46,7 @@
                 <button class="btn-header" id="btnRefresh" title="Оновити дані" aria-label="Оновити дані дашборду">
                     <span>🔄</span>
                 </button>
-                <button class="btn-header" id="btnDashAuth" title="Авторизація PIN" aria-label="Авторизація PIN">
+                <button class="btn-header" id="btnDashAuth" title="Авторизація PIN" aria-label="Авторизація PIN" style="display: none;">
                     <span id="dashAuthIcon">🔒</span>
                     <span class="btn-label" id="dashAuthLabel">Вхід</span>
                 </button>
@@ -139,7 +139,7 @@
                 <div class="esp32-gateway-strip" id="esp32GatewayStrip">
                     <div class="esp32-strip-info">
                         <span class="esp32-strip-badge offline" id="esp32StripBadge">🔴 ESP32 Офлайн</span>
-                        <span class="esp32-strip-ip" id="esp32StripIp">192.168.100.114</span>
+                        <span class="esp32-strip-ip" id="esp32StripIp">--</span>
                         <span class="esp32-strip-time" id="esp32StripLastSeen">Останній зв'язок: --:--</span>
                     </div>
                     <div class="esp32-strip-actions">
@@ -266,7 +266,7 @@
                             <span class="wake-dot"></span>
                             <span class="wake-label" id="wakeContinuousLabel">«Альо, гараж»: Вимкнено</span>
                         </button>
-                        <span class="card-badge">OpenRouter / GPT</span>
+                        <span class="card-badge">{{ llm_model or "OpenRouter AI" }}</span>
                     </div>
                 </div>
 
@@ -386,7 +386,7 @@
 
                 <!-- Speaker Mode Segmented Switcher (JX-BT vs JBL Clip 5) -->
                 <div class="speaker-toggle-bar">
-                    <button type="button" class="speaker-choice-btn" id="btnSpeakerJxbt" data-mac="00:11:22:33:44:01" aria-label="Перемкнути на аудіо 1-й поверх JX-BT">
+                    <button type="button" class="speaker-choice-btn" id="btnSpeakerJxbt" data-floor="floor1" data-mac="" aria-label="Перемкнути на аудіо 1-й поверх JX-BT">
                         <div class="speaker-btn-header">
                             <span class="speaker-btn-icon">📻</span>
                             <span class="speaker-btn-dot offline" id="dotJxbt"></span>
@@ -394,7 +394,7 @@
                         <div class="speaker-btn-title">JX-BT</div>
                         <div class="speaker-btn-sub" id="subJxbt">1-й поверх (Музика)</div>
                     </button>
-                    <button type="button" class="speaker-choice-btn" id="btnSpeakerJbl" data-mac="00:11:22:33:44:02" aria-label="Перемкнути на аудіо Гараж JBL Clip 5">
+                    <button type="button" class="speaker-choice-btn" id="btnSpeakerJbl" data-floor="garage" data-mac="" aria-label="Перемкнути на аудіо Гараж JBL Clip 5">
                         <div class="speaker-btn-header">
                             <span class="speaker-btn-icon">🔊</span>
                             <span class="speaker-btn-dot offline" id="dotJbl"></span>
@@ -403,16 +403,13 @@
                         <div class="speaker-btn-sub" id="subJbl">Гараж (Юрій)</div>
                     </button>
                 </div>
-                <select id="speakerSelect" style="display: none;">
-                    <option value="00:11:22:33:44:01">📻 Музика 1-й поверх (JX-BT) [00:11:22:33:44:01]</option>
-                    <option value="00:11:22:33:44:02">🔊 Гараж (Юрій: JBL Clip 5) [00:11:22:33:44:02]</option>
-                </select>
+                <select id="speakerSelect" style="display: none;"></select>
 
                 <!-- Connection & State Header -->
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
                     <div>
-                        <div style="font-size: 0.9rem; font-weight: 600; color: #fff;" id="jblDeviceName">JX-BT (1-й поверх)</div>
-                        <div style="font-size: 0.75rem; color: var(--text-muted);" id="jblMac">MAC: 00:11:22:33:44:01</div>
+                        <div style="font-size: 0.9rem; font-weight: 600; color: #fff;" id="jblDeviceName">Аудіосистема</div>
+                        <div style="font-size: 0.75rem; color: var(--text-muted);" id="jblMac">MAC: --</div>
                     </div>
                     <div style="display: flex; gap: 8px;">
                         <button class="btn-pill" id="btnJblConnect" style="background: rgba(0, 240, 255, 0.15); color: var(--accent-cyan); cursor: pointer;" aria-label="Підключити Bluetooth колонку">🔗 З'єднати</button>
@@ -558,9 +555,9 @@
             <section class="card col-12">
                 <div class="card-header">
                     <div class="card-title">
-                        <span>💻</span> Сервер ThinkPad 24/7
+                        <span>💻</span> Сервер SmartGarage 24/7
                     </div>
-                    <span class="card-badge">Linux Mint</span>
+                    <span class="card-badge">Linux Server</span>
                 </div>
 
                 <div class="system-stats-grid" style="grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));">
@@ -577,7 +574,7 @@
                         <span class="stat-value" id="statRam">-- %</span>
                     </div>
                     <div class="stat-item">
-                        <span class="stat-label">Батарея ThinkPad</span>
+                        <span class="stat-label">Батарея сервера</span>
                         <span class="stat-value" id="statServerBat">-- %</span>
                     </div>
                     <div class="stat-item">
@@ -674,7 +671,7 @@
                     </div>
                     <div class="esp32-stat-tile">
                         <span class="esp32-tile-lbl">IP адреса & Порт</span>
-                        <span class="esp32-tile-val" id="modalEsp32Ip">192.168.100.114:80</span>
+                        <span class="esp32-tile-val" id="modalEsp32Ip">--:80</span>
                         <span class="esp32-tile-sub" id="modalEsp32Ping">Затримка: -- мс</span>
                     </div>
                     <div class="esp32-stat-tile">

@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Гаражний Штаб Субботів — Smart Garage</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🤖</text></svg>">
+    <link rel="stylesheet" href="/static/css/theme.css?v=0.3.1">
+    <link rel="stylesheet" href="/static/css/squad.css?v=1.0.0">
+</head>
+<body class="squad-body">
+    <!-- Кібер-сітка фону майстерні -->
+    <div class="workshop-bg-grid" aria-hidden="true"></div>
+    <div class="workshop-vignette" aria-hidden="true"></div>
+
+    <!-- Верхня панель Штабу -->
+    <header class="squad-topbar">
+        <div class="topbar-left">
+            <a href="/" class="back-garage-btn" aria-label="Повернутися назад у Гараж">
+                <span class="back-arrow">←</span>
+                <span>Назад у Гараж</span>
+            </a>
+            <div class="hq-brand">
+                <span class="hq-badge-icon">🛠️</span>
+                <div>
+                    <h1 class="hq-title">Гаражний Штаб Субботів</h1>
+                    <div class="hq-subtitle">
+                        <span>Кібер-майстерня бригади SmartGarage</span>
+                        <span class="dot-sep">•</span>
+                        <span id="hqLlmBadge" class="llm-pill">{{ llm_model or "google/gemini-3-flash-preview" }}</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Статуси гаража та бригади -->
+        <div class="topbar-telemetry">
+            <div class="mini-stat" title="Стан контролера ESP32 (SSOT)">
+                <span class="mini-dot" id="espStatusDot"></span>
+                <span id="espStatusLabel">ESP32: перевірка...</span>
+            </div>
+            <div class="mini-stat" title="Активні верстаки бригади">
+                <span>⚙️ В роботі:</span>
+                <strong id="workingCountBadge">0 / 6</strong>
+            </div>
+            <div class="mini-stat live-sync-pill" id="syncStatusPill" title="Опитування /api/squad/state кожні 3 с">
+                <span class="sync-pulse"></span>
+                <span id="syncTimeLabel">НАЖИВО</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Панель інтерактивного керування цехом -->
+    <section class="arena-controls-bar" aria-label="Пульт керування майстернею">
+        <label class="banter-toggle-wrap" for="banterToggle" title="Автоматичні міні-сцени між роботами кожні 4.5 секунди">
+            <input type="checkbox" id="banterToggle" checked>
+            <span class="banter-slider"></span>
+            <span class="banter-label">🎭 Гаражний движ</span>
+        </label>
+
+        <button type="button" class="ctrl-btn ctrl-fire" id="btnSparkDebate">
+            <span>🔥</span> Підкинути суперечку
+        </button>
+
+        <button type="button" class="ctrl-btn ctrl-rush" id="btnTriggerRush">
+            <span>⚡</span> Оголосити аврал!
+        </button>
+
+        <button type="button" class="ctrl-btn ctrl-qa" id="btnQaInspect">
+            <span>🔍</span> Перевірка ВТК!
+        </button>
+
+        <button type="button" class="ctrl-btn ctrl-sound" id="btnSoundToggle" aria-pressed="false">
+            <span id="soundBtnIcon">🔇</span>
+            <span id="soundBtnText">Звук майстерні</span>
+        </button>
+    </section>
+
+    <!-- Головний робочий простір: Арена зліва + Рація/Контракти справа -->
+    <main class="squad-workspace">
+        <!-- Арена майстерні з верстаками та центральним пультом -->
+        <section class="workshop-arena-wrap" aria-label="Інтерактивна арена субботів">
+            <div class="workshop-arena" id="workshopArena">
+                <!-- SVG-рівень силових кабелів та світлових імпульсів передачі даних -->
+                <svg class="arena-cables-svg" id="arenaCablesSvg" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                        <filter id="neonGlow" x="-40%" y="-40%" width="180%" height="180%">
+                            <feGaussianBlur stdDeviation="4" result="blur" />
+                            <feMerge>
+                                <feMergeNode in="blur" />
+                                <feMergeNode in="SourceGraphic" />
+                            </feMerge>
+                        </filter>
+                    </defs>
+                    <g id="cablesBaseGroup"></g>
+                    <g id="cablesPulseGroup"></g>
+                </svg>
+
+                <!-- Центральний стіл Головного Координатора («Виконроб») -->
+                <div class="coordinator-hub" id="desk-coordinator" data-node-id="coordinator" tabindex="0" role="button" aria-label="Пульт Головного Координатора — Виконроб">
+                    <div class="speech-slot" id="bubble-coordinator"></div>
+                    <div class="coord-radar-ring" aria-hidden="true">
+                        <div class="coord-radar-sweep"></div>
+                    </div>
+                    <div class="coord-avatar-row">
+                        <!-- Рація з миготливим світлодіодом -->
+                        <div class="walkie-talkie" title="Штабна рація бригади">
+                            <div class="wt-antenna"></div>
+                            <div class="wt-led"></div>
+                            <div class="wt-grille"></div>
+                        </div>
+
+                        <!-- Персонаж Виконроба -->
+                        <div class="robot-character coord-robot">
+                            <div class="hard-hat">⚡</div>
+                            <div class="robot-head">
+                                <span class="robot-eye left"></span>
+                                <span class="robot-eye right"></span>
+                                <span class="robot-mouth"></span>
+                            </div>
+                        </div>
+
+                        <!-- Кухоль гарячої кави з парою -->
+                        <div class="coffee-mug-wrap" id="coordCoffeeMug" title="Гаряча кава Виконроба">
+                            <div class="steam-lines">
+                                <span></span><span></span><span></span>
+                            </div>
+                            <div class="coffee-mug">☕</div>
+                        </div>
+                    </div>
+                    <div class="coord-title">ВИКОНРОБ</div>
+                    <div class="coord-role">Головний Координатор</div>
+                    <div class="coord-status-chip" id="coordModeChip">ШТАБ НА ЗВ'ЯЗКУ</div>
+                </div>
+
+                <!-- 1. sg-core -->
+                <article class="workbench-card pos-top-left" id="desk-sg-core" data-bot-id="sg-core" data-node-id="sg-core" tabindex="0" role="button" aria-label="Верстак sg-core: Мозок та Телеграміст">
+                    <div class="speech-slot" id="bubble-sg-core"></div>
+                    <div class="sparks-emitter" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+                    <div class="workbench-header">
+                        <span class="bot-code">🧠 sg-core</span>
+                        <span class="bot-status-pill idle" id="status-sg-core">IDLE</span>
+                    </div>
+                    <div class="workbench-stage">
+                        <div class="gear-bg" aria-hidden="true">⚙️</div>
+                        <div class="robot-character theme-cyan">
+                            <div class="robot-antenna"></div>
+                            <div class="robot-head">
+                                <span class="robot-eye left"></span>
+                                <span class="robot-eye right"></span>
+                            </div>
+                            <div class="robot-body">
+                                <span class="chest-led"></span>
+                                <span class="bot-tool work-tool" title="Нейроядро та графіки">📈</span>
+                                <span class="bot-tool idle-tool" title="Перерва на каву">☕</span>
+                            </div>
+                        </div>
+                    </div>
+                    <h2 class="bot-nickname">Мозок &amp; Телеграміст</h2>
+                    <p class="bot-task-preview" id="task-sg-core">Ядро, Автоматизація, Телеметрія та Telegram PIN</p>
+                </article>
+
+                <!-- 2. sg-hardware -->
+                <article class="workbench-card pos-top-right" id="desk-sg-hardware" data-bot-id="sg-hardware" data-node-id="sg-hardware" tabindex="0" role="button" aria-label="Верстак sg-hardware: Петрович ESP32 та Паяльник 433 МГц">
+                    <div class="speech-slot" id="bubble-sg-hardware"></div>
+                    <div class="sparks-emitter" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+                    <div class="workbench-header">
+                        <span class="bot-code">🔧 sg-hardware</span>
+                        <span class="bot-status-pill idle" id="status-sg-hardware">IDLE</span>
+                    </div>
+                    <div class="workbench-stage">
+                        <div class="gear-bg" aria-hidden="true">⚙️</div>
+                        <div class="robot-character theme-amber">
+                            <div class="robot-antenna"></div>
+                            <div class="robot-head">
+                                <span class="robot-eye left"></span>
+                                <span class="robot-eye right"></span>
+                            </div>
+                            <div class="robot-body">
+                                <span class="chest-led"></span>
+                                <span class="bot-tool work-tool" title="Паяльник та антена CC1101">⚡</span>
+                                <span class="bot-tool idle-tool" title="Крутить гайковий ключ">🔧</span>
+                            </div>
+                        </div>
+                    </div>
+                    <h2 class="bot-nickname">Петрович ESP32 &amp; Паяльник 433 МГц</h2>
+                    <p class="bot-task-preview" id="task-sg-hardware">Реле, Ворота, CC1101, BLE-датчики та X-ESP32-Key SSOT</p>
+                </article>
+
+                <!-- 3. sg-voice-audio -->
+                <article class="workbench-card pos-mid-right" id="desk-sg-voice-audio" data-bot-id="sg-voice-audio" data-node-id="sg-voice-audio" tabindex="0" role="button" aria-label="Верстак sg-voice-audio: Діджей 2 Колонки та ППО Анти-РУ">
+                    <div class="speech-slot" id="bubble-sg-voice-audio"></div>
+                    <div class="sparks-emitter" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+                    <div class="workbench-header">
+                        <span class="bot-code">🔊 sg-voice-audio</span>
+                        <span class="bot-status-pill idle" id="status-sg-voice-audio">IDLE</span>
+                    </div>
+                    <div class="workbench-stage">
+                        <div class="gear-bg" aria-hidden="true">⚙️</div>
+                        <div class="robot-character theme-purple">
+                            <div class="robot-antenna"></div>
+                            <div class="robot-head">
+                                <span class="robot-eye left"></span>
+                                <span class="robot-eye right"></span>
+                            </div>
+                            <div class="robot-body">
+                                <span class="chest-led"></span>
+                                <span class="bot-tool work-tool" title="Пульт JX-BT та JBL Clip 5">🎧</span>
+                                <span class="bot-tool idle-tool" title="Кава біля мікшера">☕</span>
+                            </div>
+                        </div>
+                    </div>
+                    <h2 class="bot-nickname">Діджей 2 Колонки &amp; ППО Анти-РУ</h2>
+                    <p class="bot-task-preview" id="task-sg-voice-audio">Голос, ШІ-чат, JX-BT + JBL Clip 5 та мовний щит</p>
+                </article>
+
+                <!-- 4. sg-web-ui -->
+                <article class="workbench-card pos-bot-right" id="desk-sg-web-ui" data-bot-id="sg-web-ui" data-node-id="sg-web-ui" tabindex="0" role="button" aria-label="Верстак sg-web-ui: Маляр Flask та Піксель">
+                    <div class="speech-slot" id="bubble-sg-web-ui"></div>
+                    <div class="sparks-emitter" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+                    <div class="workbench-header">
+                        <span class="bot-code">🎨 sg-web-ui</span>
+                        <span class="bot-status-pill idle" id="status-sg-web-ui">IDLE</span>
+                    </div>
+                    <div class="workbench-stage">
+                        <div class="gear-bg" aria-hidden="true">⚙️</div>
+                        <div class="robot-character theme-pink">
+                            <div class="robot-antenna"></div>
+                            <div class="robot-head">
+                                <span class="robot-eye left"></span>
+                                <span class="robot-eye right"></span>
+                            </div>
+                            <div class="robot-body">
+                                <span class="chest-led"></span>
+                                <span class="bot-tool work-tool" title="Неоновий пензель Flask/CSS">🖌️</span>
+                                <span class="bot-tool idle-tool" title="Ескізи та кава">☕</span>
+                            </div>
+                        </div>
+                    </div>
+                    <h2 class="bot-nickname">Маляр Flask &amp; Піксель</h2>
+                    <p class="bot-task-preview" id="task-sg-web-ui">Flask API, CSRF-броня, api.js та живі дашборди</p>
+                </article>
+
+                <!-- 5. sg-config-ops -->
+                <article class="workbench-card pos-bot-left" id="desk-sg-config-ops" data-bot-id="sg-config-ops" data-node-id="sg-config-ops" tabindex="0" role="button" aria-label="Верстак sg-config-ops: Завгар Сейфів та Systemd">
+                    <div class="speech-slot" id="bubble-sg-config-ops"></div>
+                    <div class="sparks-emitter" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+                    <div class="workbench-header">
+                        <span class="bot-code">🛡️ sg-config-ops</span>
+                        <span class="bot-status-pill idle" id="status-sg-config-ops">IDLE</span>
+                    </div>
+                    <div class="workbench-stage">
+                        <div class="gear-bg" aria-hidden="true">⚙️</div>
+                        <div class="robot-character theme-blue">
+                            <div class="robot-antenna"></div>
+                            <div class="robot-head">
+                                <span class="robot-eye left"></span>
+                                <span class="robot-eye right"></span>
+                            </div>
+                            <div class="robot-body">
+                                <span class="chest-led"></span>
+                                <span class="bot-tool work-tool" title="Ключі від сейфа .env та systemd">🔐</span>
+                                <span class="bot-tool idle-tool" title="Підтягує гайки серверної">🔧</span>
+                            </div>
+                        </div>
+                    </div>
+                    <h2 class="bot-nickname">Завгар Сейфів &amp; Systemd</h2>
+                    <p class="bot-task-preview" id="task-sg-config-ops">Сейф .env, SMARTGARAGE_DATA_DIR, аудит та сервіси</p>
+                </article>
+
+                <!-- 6. sg-qa-auditor -->
+                <article class="workbench-card pos-mid-left" id="desk-sg-qa-auditor" data-bot-id="sg-qa-auditor" data-node-id="sg-qa-auditor" tabindex="0" role="button" aria-label="Верстак sg-qa-auditor: Ревізор ВТК 415 PASSED">
+                    <div class="speech-slot" id="bubble-sg-qa-auditor"></div>
+                    <div class="sparks-emitter" aria-hidden="true"><span></span><span></span><span></span><span></span></div>
+                    <div class="workbench-header">
+                        <span class="bot-code">🔍 sg-qa-auditor</span>
+                        <span class="bot-status-pill idle" id="status-sg-qa-auditor">IDLE</span>
+                    </div>
+                    <div class="workbench-stage">
+                        <div class="gear-bg" aria-hidden="true">⚙️</div>
+                        <div class="robot-character theme-green">
+                            <div class="robot-antenna"></div>
+                            <div class="robot-head">
+                                <span class="robot-eye left"></span>
+                                <span class="robot-eye right"></span>
+                            </div>
+                            <div class="robot-body">
+                                <span class="chest-led"></span>
+                                <span class="bot-tool work-tool" title="Штангенциркуль SHA-256">📏</span>
+                                <span class="bot-tool idle-tool" title="Перевіряє чек-лист з кавою">☕</span>
+                            </div>
+                        </div>
+                    </div>
+                    <h2 class="bot-nickname">Ревізор ВТК 415 PASSED</h2>
+                    <p class="bot-task-preview" id="task-sg-qa-auditor">E2E-контроль, ruff, mypy, герметичність SHA-256</p>
+                </article>
+
+                <!-- Фінальний штамп ВТК після авралу або інспекції -->
+                <div class="vtk-stamp-overlay" id="vtkStampOverlay" aria-live="polite">
+                    <div class="vtk-stamp-box">
+                        <div class="vtk-stamp-top">ВІДДІЛ ТЕХНІЧНОГО КОНТРОЛЮ</div>
+                        <div class="vtk-stamp-main">ВТК ПРОЙДЕНО!</div>
+                        <div class="vtk-stamp-sub">SHA-256 ЧИСТО • 100% УКРАЇНСЬКОЮ</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Права бічна панель: Ефір рації бригади + Реальні контракти -->
+        <aside class="squad-sidepanel" aria-label="Журнал ефіру рації та міжботних контрактів">
+            <div class="sidepanel-tabs" role="tablist">
+                <button type="button" class="side-tab active" data-side-tab="radioTab" role="tab" aria-selected="true">
+                    <span>📻</span> Ефір рації бригади
+                </button>
+                <button type="button" class="side-tab" data-side-tab="contractsTab" role="tab" aria-selected="false">
+                    <span>📜</span> Контракти <span class="tab-count" id="contractsCountBadge">0</span>
+                </button>
+            </div>
+
+            <!-- Вкладка 1: Живий ефір рації -->
+            <div class="sidepanel-pane active" id="radioTab">
+                <div class="pane-toolbar">
+                    <span class="pane-hint">Живі події цеху та суперечки верстаків</span>
+                    <button type="button" class="mini-clear-btn" id="clearRadioBtn" title="Очистити стрічку рації">Очистити</button>
+                </div>
+                <div class="radio-feed-list" id="radioFeedList" aria-live="polite"></div>
+            </div>
+
+            <!-- Вкладка 2: Реальні контракти з CONTRACTS_SYNC.md -->
+            <div class="sidepanel-pane" id="contractsTab">
+                <div class="pane-toolbar">
+                    <span class="pane-hint">Журнал <code>CONTRACTS_SYNC.md</code></span>
+                    <span class="live-badge-mini">🔴 НАЖИВО</span>
+                </div>
+                <div class="contracts-list" id="contractsList">
+                    <div class="empty-note">Завантаження контрактів бригади...</div>
+                </div>
+            </div>
+        </aside>
+    </main>
+
+    <!-- Модальне вікно деталей суббота при кліку на верстак -->
+    <div class="bot-modal-backdrop" id="botModalBackdrop" hidden>
+        <div class="bot-modal-card" role="dialog" aria-modal="true" aria-labelledby="modalBotTitle">
+            <div class="bot-modal-header">
+                <div class="bot-modal-title-wrap">
+                    <span class="bot-modal-emoji" id="modalBotEmoji">🤖</span>
+                    <div>
+                        <h3 id="modalBotTitle">Суббот</h3>
+                        <span class="bot-modal-sub" id="modalBotRole">Напрямок відповідальності</span>
+                    </div>
+                </div>
+                <button type="button" class="bot-modal-close" id="closeBotModalBtn" aria-label="Закрити картку">✕</button>
+            </div>
+
+            <div class="bot-modal-body">
+                <div class="modal-kv-row">
+                    <span class="modal-k">Поточний статус:</span>
+                    <span class="bot-status-pill idle" id="modalBotStatus">IDLE</span>
+                </div>
+                <div class="modal-kv-row">
+                    <span class="modal-k">Останнє оновлення картки:</span>
+                    <span class="modal-v" id="modalBotUpdated">—</span>
+                </div>
+                <div class="modal-block">
+                    <div class="modal-k">Поточне / Останнє завдання:</div>
+                    <p class="modal-text" id="modalBotTask">—</p>
+                </div>
+                <div class="modal-block">
+                    <div class="modal-k">Остання перевірка якості:</div>
+                    <p class="modal-text modal-code" id="modalBotCheck">—</p>
+                </div>
+                <div class="modal-block">
+                    <div class="modal-k">Нотатка для сусідів по цеху:</div>
+                    <p class="modal-text" id="modalBotNote">—</p>
+                </div>
+            </div>
+
+            <div class="bot-modal-footer">
+                <button type="button" class="ctrl-btn ctrl-fire" id="modalPingBotBtn">
+                    📻 Викликати по рації
+                </button>
+                <button type="button" class="ctrl-btn" id="modalCloseFooterBtn">
+                    Закрити
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/js/api.js?v=1.0.0"></script>
+    <script src="/static/js/squad.js?v=1.0.0"></script>
+</body>
+</html>

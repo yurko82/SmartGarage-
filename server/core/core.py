@@ -51,7 +51,7 @@ class SmartGarage:
         _last_owner_greeting_ts = 0.0
         _last_owner_departure_ts = 0.0
         _presence_lock = threading.Lock()
-        _guest_alerts_ts = {}
+        _guest_alerts_ts: dict[str, float] = {}
         _guest_alert_lock = threading.Lock()
 
         def _handle_presence_event_async(entry):
@@ -67,6 +67,12 @@ class SmartGarage:
             # Ignore secondary paired accessory arrivals (e.g. watch paired to phone)
             if source == "paired_with_owner":
                 return
+
+            if hasattr(self, "automation") and self.automation:
+                try:
+                    self.automation.handle_presence_event(entry)
+                except Exception as e:
+                    self.logger.debug(f"Automation presence event error: {e}")
 
             # Check device-specific settings if available
             dev = {}
@@ -90,7 +96,7 @@ class SmartGarage:
 
                     try:
                         greeting_prompt = (
-                            f"Власник Юрій щойно прибув у гараж (зона: {zone}). "
+                            f"Власник ({name}) щойно прибув у гараж (зона: {zone}). "
                             f"Сформулюй коротке, ввічливе та технологічне привітання від імені Smart Garage (1-2 речення). "
                             f"Згадай один найважливіший факт про поточний стан (клімат підвалу або готовність гаража)."
                         )
@@ -131,8 +137,8 @@ class SmartGarage:
                     if alerts:
                         alert_text = "\n".join(f"• {a}" for a in alerts)
                         self.telegram.notify_admin(
-                            f"⚠️ *Увага, Юрію! Ви залишили гараж, але:*\n{alert_text}\n\n"
-                            f"Надішліть «закрий ворота» чи «вимкни світло» для виправлення."
+                            f"⚠️ *Увага! Ви залишили гараж, але:*\n{alert_text}\n\n"
+                            f"Надішліть «вимкни світло» для виправлення."
                         )
                     else:
                         self.telegram.notify_admin("🚗 *Smart Garage:* Власник залишив зону гаража. Безпека в нормі.")
@@ -158,7 +164,7 @@ class SmartGarage:
             self.presence._event_cb = _on_presence_event
 
         self.voice_queue = voice_command_queue
-        self._voice_worker_thread = None
+        self._voice_worker_thread: threading.Thread | None = None
 
         if start_workers and not os.environ.get("TESTING"):
             self.bt_sensors.start()
@@ -234,6 +240,8 @@ class SmartGarage:
                                 floors[fk]["humidity"] = fval.get("humidity", floors[fk].get("humidity"))
                                 floors[fk]["battery"] = fval.get("battery", floors[fk].get("battery"))
                                 floors[fk]["online"] = True
+                            floors[fk]["installed"] = True
+                            floors[fk]["mac"] = fval.get("mac")
                             floors[fk]["last_updated"] = fval.get("last_updated") or time.time()
                             floors[fk]["source"] = "esp32"
                         elif fk in floors and fval.get("temperature") is not None:
@@ -241,6 +249,27 @@ class SmartGarage:
                             if floors[fk].get("temperature") is None:
                                 floors[fk]["temperature"] = fval["temperature"]
                                 floors[fk]["humidity"] = fval.get("humidity", floors[fk].get("humidity"))
+
+        # Fallback to SQLite TelemetryDB for any floor missing live temperature (e.g. floor1 when ESP32 is unplugged)
+        if hasattr(self, "telemetry_db") and self.telemetry_db:
+            try:
+                latest_db = self.telemetry_db.get_latest_by_floor()
+                for fk, db_rec in latest_db.items():
+                    if not isinstance(db_rec, dict) or db_rec.get("temperature") is None:
+                        continue
+                    cur = dict(floors.get(fk, {}))
+                    cur_temp = cur.get("temperature") if cur.get("temperature") is not None else cur.get("last_known_temperature")
+                    if cur_temp is None:
+                        cur["last_known_temperature"] = db_rec.get("temperature")
+                        cur["last_known_humidity"] = db_rec.get("humidity")
+                        cur["temperature"] = db_rec.get("temperature")
+                        cur["humidity"] = db_rec.get("humidity")
+                        cur["mac"] = cur.get("mac") or db_rec.get("mac") or ("ESP32-AHT10" if fk == "floor1" else None)
+                        cur["installed"] = True
+                        cur["last_updated"] = db_rec.get("timestamp")
+                        floors[fk] = cur
+            except Exception:
+                pass
         return floors
 
     def get_context_snapshot(self) -> str:
@@ -332,7 +361,7 @@ class SmartGarage:
 
         return "\n".join(lines)
 
-    def process_voice_command(self, text: str, source: str = "voice") -> str:
+    def process_voice_command(self, text: str, source: str = "voice", already_queued: bool = False) -> str:
         """
         Processes a voice command with top priority (source: 'voice') through the router / AI pipeline.
         Notifies Telegram admin and returns the AI response.
@@ -342,16 +371,18 @@ class SmartGarage:
             return ""
 
         self.logger.info(f"[Voice AI] Received command with high priority (source='{source}'): «{text}»")
-        # Enqueue with metadata marked as executed to maintain audit log and stats
-        self.voice_queue.put_sync(text, source=source, priority=1, metadata={"executed": True})
+        if not already_queued:
+            # Enqueue with metadata marked as executed to maintain audit log and stats without double-execution
+            self.voice_queue.put_sync(text, source=source, priority=1, metadata={"executed": True})
 
         reply = self.router.execute(text, session_id="voice")
 
         # Notify Telegram admin if configured
-        if hasattr(self, "telegram") and self.telegram and getattr(self.telegram, "admin_chat_id", None):
+        admin_cid = getattr(self.telegram, "admin_chat_id", None) if hasattr(self, "telegram") and self.telegram else None
+        if admin_cid is not None:
             try:
                 self.telegram.send_message(
-                    self.telegram.admin_chat_id,
+                    int(admin_cid),
                     f"🎙️ *Голосова команда:* «{text}»\n🤖 {reply or 'Команду виконано.'}"
                 )
             except Exception as e:
@@ -375,10 +406,11 @@ class SmartGarage:
                             continue
                         self.logger.info(f"[VoiceQueueWorker] Processing async command (source={cmd.source}): «{cmd.text}»")
                         reply = self.router.execute(cmd.text, session_id="voice")
-                        if hasattr(self, "telegram") and self.telegram and getattr(self.telegram, "admin_chat_id", None):
+                        admin_cid = getattr(self.telegram, "admin_chat_id", None) if hasattr(self, "telegram") and self.telegram else None
+                        if admin_cid is not None:
                             try:
                                 self.telegram.send_message(
-                                    self.telegram.admin_chat_id,
+                                    int(admin_cid),
                                     f"🎙️ *Голосова команда:* «{cmd.text}»\n🤖 {reply or 'Команду виконано.'}"
                                 )
                             except Exception:

@@ -3,7 +3,7 @@ project:
   version: 0.1.9
 llm:
   provider: openrouter
-  model: google/gemini-2.5-flash
+  model: google/gemini-3-flash-preview
   fallback_model: openai/gpt-4o-mini
   api_base: https://openrouter.ai/api/v1
   api_key: ''
@@ -27,19 +27,19 @@ logs:
   path: ./logs
 esp32:
   enabled: true
-  host: 192.168.100.114
+  host: ''  # Задається через ESP32_HOST у .env або локальну конфігурацію
   port: 80
 server:
   host: 0.0.0.0
-  port: 8000
+  port: 5000
 projector:
   enabled: true
   name: HY350MAX
-  ip: 192.168.100.191
+  ip: ''  # Задається через PROJECTOR_IP у .env або config/devices.yaml
   airplay_port: 32017
   rest_port: 8899
   dlna_port: 39235
-  dlna_uuid: 86257d31-b925-3e7f-9a41-b9ac6b4e0d1a
+  dlna_uuid: ''  # Задається через PROJECTOR_DLNA_UUID у .env або config/devices.yaml
   primary_protocol: airplay
   auto_discover: true
 admin:
@@ -47,7 +47,7 @@ admin:
 telegram:
   enabled: true
   bot_token: ''
-  admin_chat_id: 464515219
+  admin_chat_id: null  # Задається через TELEGRAM_ADMIN_CHAT_ID у .env або після PIN-авторизації
   admin_pin: ''
   notify_presence: false
   notify_door: false
@@ -82,7 +82,7 @@ mqtt:
   broker_host: 127.0.0.1
   broker_port: 1883
   username: smartgarage
-  password: YOUR_MQTT_PASSWORD
+  password: ''  # Задається через MQTT_PASSWORD у .env
   discovery_prefix: homeassistant
   topic_prefix: smartgarage
   client_id: smartgarage_bridge

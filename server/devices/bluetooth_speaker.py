@@ -8,10 +8,17 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 try:
-    from server.logger.logger import Logger
+    from server.logger.logger import Logger as _GarageLogger
 except ImportError:
-    import logging
-    Logger = logging.getLogger
+    _GarageLogger = None  # type: ignore[assignment,misc]
+
+import logging as _logging
+
+
+def _default_logger():
+    if _GarageLogger is not None:
+        return _GarageLogger()
+    return _logging.getLogger("BluetoothSpeaker")
 
 
 def _get_ytdlp_bin() -> str:
@@ -40,15 +47,64 @@ def _get_ffmpeg_bin() -> str:
     return "ffmpeg"
 
 
+def _is_blocked_russian_url(url: str) -> bool:
+    """Перевіряє, чи вказує URL на російський домен (.ru, .su, .рф, .xn--p1ai)."""
+    from urllib.parse import urlparse
+    try:
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not host:
+            return False
+        hosts_to_check = {host}
+        try:
+            hosts_to_check.add(host.encode("idna").decode("ascii").lower())
+        except Exception:
+            pass
+        try:
+            hosts_to_check.add(host.encode("ascii").decode("idna").lower())
+        except Exception:
+            pass
+        return any(
+            h in ("ru", "su", "рф", "xn--p1ai")
+            or h.endswith((".ru", ".su", ".рф", ".xn--p1ai"))
+            for h in hosts_to_check
+        )
+    except Exception:
+        return False
+
 
 class BluetoothSpeakerController:
     """Controller for Bluetooth Audio Speakers (e.g. JX-BT 1st Floor, JBL Clip 5).
     Handles pairing/connection, volume adjustments, and audio playback via PipeWire/PulseAudio.
     """
 
+    _custom_config_path: Path | None = None
+    _custom_media_dir: Path | None = None
+
+    @property
+    def config_path(self) -> Path:
+        if self._custom_config_path is not None:
+            return self._custom_config_path
+        from server.utils.paths import get_devices_dir
+        return get_devices_dir() / "bluetooth_devices.json"
+
+    @config_path.setter
+    def config_path(self, val: Path | str | None) -> None:
+        self._custom_config_path = Path(val) if val else None
+
+    @property
+    def media_dir(self) -> Path:
+        if self._custom_media_dir is not None:
+            return self._custom_media_dir
+        from server.utils.paths import get_media_dir
+        return get_media_dir()
+
+    @media_dir.setter
+    def media_dir(self, val: Path | str | None) -> None:
+        self._custom_media_dir = Path(val) if val else None
+
     def __init__(self, mac: str | None = None, name: str | None = None, logger=None):
         from server.devices_config import get_configured_speakers_list, get_speaker_config
-        from server.utils.paths import get_devices_dir
 
         if not mac:
             def_spk = get_speaker_config("floor1") or (get_configured_speakers_list() or [{}])[0]
@@ -57,12 +113,12 @@ class BluetoothSpeakerController:
 
         self.mac = mac.upper().strip()
         self.name = name or "Колонка"
-        self.logger = logger or Logger()
+        self.logger = logger or _default_logger()
         self.sink_name = f"bluez_output.{self.mac.replace(':', '_')}.1"
         self._lock = threading.Lock()
 
-        self.config_path = get_devices_dir() / "bluetooth_devices.json"
-        self.media_dir = Path(__file__).resolve().parent.parent.parent / "media"
+        self._custom_config_path = None
+        self._custom_media_dir = None
         self.media_dir.mkdir(parents=True, exist_ok=True)
 
         self._player_proc: subprocess.Popen | None = None
@@ -84,6 +140,10 @@ class BluetoothSpeakerController:
         self._playlist_shuffle = False
         self._is_loading_next_track = False
         self._current_track_id: str | None = None
+
+        self._defer_next_playback = False
+        self._defer_fallback_sec = 6.0
+        self._deferred_playback: dict[str, Any] | None = None
 
         self._auto_detect_active_speaker()
 
@@ -464,9 +524,105 @@ class BluetoothSpeakerController:
             return self.play_stream(self._last_stream_url, track_title=getattr(self, "_last_stream_title", None))
         return False
 
+    def set_defer_next_playback(self, enabled: bool = True, fallback_delay_sec: float = 6.0):
+        """Set whether the next playback start should be deferred until triggered (or timeout)."""
+        with self._lock:
+            self._defer_next_playback = bool(enabled)
+            self._defer_fallback_sec = float(fallback_delay_sec)
+
+    def cancel_defer_flag(self):
+        """Cancel the defer flag if no playback was actually queued."""
+        with self._lock:
+            self._defer_next_playback = False
+
+    def defer_playback(self, action_fn, fallback_delay_sec: float | None = None) -> bool:
+        """
+        Defers audio playback (e.g. while AI assistant response is spoken via TTS).
+        Can be triggered immediately via trigger_deferred_playback() when TTS finishes,
+        or will automatically start when fallback_delay_sec expires.
+        """
+        timeout = fallback_delay_sec if fallback_delay_sec is not None else self._defer_fallback_sec
+        with self._lock:
+            self._cancel_deferred_playback_internal()
+            # Stop any currently active player process so the room is quiet while AI speaks
+            if self._player_proc:
+                try:
+                    import signal
+                    pgid = os.getpgid(self._player_proc.pid)
+                    if pgid != os.getpgrp():
+                        os.killpg(pgid, signal.SIGKILL)
+                    else:
+                        self._player_proc.kill()
+                except Exception:
+                    pass
+                self._player_proc = None
+
+            def _fallback_runner():
+                try:
+                    self.logger.info("[Speaker] Fallback delay expired, starting deferred playback...")
+                    self.trigger_deferred_playback()
+                except Exception as e:
+                    self.logger.error(f"[Speaker] Error in fallback deferred playback: {e}")
+
+            timer = threading.Timer(timeout, _fallback_runner)
+            timer.daemon = True
+            self._deferred_playback = {
+                "action": action_fn,
+                "timer": timer,
+                "created_at": time.time(),
+            }
+            timer.start()
+            self.logger.info(f"[Speaker] Playback deferred for up to {timeout:.1f}s or until TTS ends.")
+            return True
+
+    def has_deferred_playback(self) -> bool:
+        with self._lock:
+            return getattr(self, "_deferred_playback", None) is not None
+
+    def cancel_deferred_playback(self, locked: bool = False) -> bool:
+        if not locked:
+            with self._lock:
+                return self._cancel_deferred_playback_internal()
+        else:
+            return self._cancel_deferred_playback_internal()
+
+    def _cancel_deferred_playback_internal(self) -> bool:
+        dp = getattr(self, "_deferred_playback", None)
+        if dp:
+            timer = dp.get("timer")
+            if timer and timer.is_alive():
+                timer.cancel()
+            self._deferred_playback = None
+            return True
+        return False
+
+    def trigger_deferred_playback(self) -> bool:
+        """Immediately executes the deferred playback action and cancels the fallback timer."""
+        action = None
+        with self._lock:
+            dp = getattr(self, "_deferred_playback", None)
+            if not dp:
+                return False
+            timer = dp.get("timer")
+            if timer and timer.is_alive():
+                timer.cancel()
+            action = dp.get("action")
+            self._deferred_playback = None
+
+        if callable(action):
+            self.logger.info("[Speaker] Triggering deferred playback now (TTS speech completed).")
+            try:
+                threading.Thread(target=action, daemon=True, name="DeferredPlaybackRunner").start()
+                return True
+            except Exception as e:
+                self.logger.error(f"[Speaker] Failed to execute deferred playback action: {e}")
+                return False
+        return False
+
     def stop(self, manual: bool = True) -> bool:
         """Stop current audio playback reliably."""
         with self._lock:
+            self._cancel_deferred_playback_internal()
             if manual:
                 self._active_stream = False
                 self._playlist_autoplay = False
@@ -507,13 +663,16 @@ class BluetoothSpeakerController:
 
     def switch_speaker(self, target_mac: str) -> bool:
         """Seamlessly switch active output to target Bluetooth speaker, transferring stream if active."""
-        target_mac = target_mac.upper().strip()
+        target_mac = (target_mac or "").upper().strip()
+        if not target_mac:
+            return False
         if ":" not in target_mac:
             for s in self.get_configured_speakers():
                 if s.get("floor", "").upper() == target_mac or target_mac in s.get("name", "").upper():
                     target_mac = s["mac"].upper().strip()
                     break
-        if not target_mac:
+        if not target_mac or ":" not in target_mac:
+            self.logger.warning(f"Rejected unknown speaker target '{target_mac}' without modifying active speaker.")
             return False
 
         if target_mac == self.mac and self.is_connected():
@@ -616,6 +775,10 @@ class BluetoothSpeakerController:
     def play_file(self, filepath: str, track_title: str | None = None, start_pos: int = 0, duration: int = 0) -> bool:
         """Play a local media file or direct stream URL strictly on the active Bluetooth speaker."""
         if filepath.startswith("http://") or filepath.startswith("https://"):
+            from server.services.ytmusic_service import is_russian_content
+            if _is_blocked_russian_url(filepath) or (track_title and is_russian_content(track_title)):
+                self.logger.warning(f"Blocked Russian audio URL '{track_title}' ({filepath}) (Hard taboo policy)")
+                return False
             file_uri = filepath
             title = track_title or "Аудіотрек"
         else:
@@ -659,30 +822,40 @@ class BluetoothSpeakerController:
                 f"audio-sink={sink_arg}"
             ]
 
-        try:
-            with self._lock:
-                self._player_proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    preexec_fn=os.setsid
-                )
-                self._current_track = title
-                self._last_played_file = filepath
-                self._last_played_title = title
-                self._playback_offset = start_secs
-                self._playback_start_time = time.time()
-                self._is_paused = False
-                self._pause_time = None
-                if duration > 0:
-                    self._current_track_duration = duration
-                elif not filepath.startswith("http") and not getattr(self, "_current_track_duration", 0):
-                    self._current_track_duration = self._detect_duration(str(p if 'p' in locals() else filepath))
-            self.logger.info(f"Playing '{title}' (offset {start_secs}s) on {self.name} ({self.sink_name}).")
-            return True
-        except Exception as e:
-            self.logger.error(f"Error starting playback: {e}")
-            return False
+        def _start_proc():
+            try:
+                with self._lock:
+                    self._player_proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        preexec_fn=os.setsid
+                    )
+                    self._current_track = title
+                    self._last_played_file = filepath
+                    self._last_played_title = title
+                    self._playback_offset = start_secs
+                    self._playback_start_time = time.time()
+                    self._is_paused = False
+                    self._pause_time = None
+                    if duration > 0:
+                        self._current_track_duration = duration
+                    elif not filepath.startswith("http") and not getattr(self, "_current_track_duration", 0):
+                        self._current_track_duration = self._detect_duration(str(p if 'p' in locals() else filepath))
+                self.logger.info(f"Playing '{title}' (offset {start_secs}s) on {self.name} ({self.sink_name}).")
+                return True
+            except Exception as e:
+                self.logger.error(f"Error starting playback: {e}")
+                return False
+
+        if getattr(self, "_defer_next_playback", False):
+            self._defer_next_playback = False
+            self._current_track = title
+            self._last_played_file = filepath
+            self._last_played_title = title
+            return self.defer_playback(_start_proc)
+
+        return _start_proc()
 
     def play_stream(self, stream_url: str, track_title: str | None = None, is_recovery: bool = False) -> bool:
         """Stream an internet radio station URL reliably with live buffers and auto-reconnect."""
@@ -694,6 +867,11 @@ class BluetoothSpeakerController:
         parsed = urlparse(target_url)
         if parsed.scheme not in ("http", "https"):
             self.logger.warning(f"Rejected invalid audio stream URL scheme '{parsed.scheme}': {target_url}")
+            return False
+
+        from server.services.ytmusic_service import is_russian_content
+        if _is_blocked_russian_url(target_url) or (track_title and is_russian_content(track_title)):
+            self.logger.warning(f"Blocked Russian radio stream '{track_title}' ({target_url}) (Hard taboo policy)")
             return False
 
         title = track_title or "Інтернет-радіо"
@@ -743,25 +921,36 @@ class BluetoothSpeakerController:
         )
         cmd = ["/bin/bash", "-c", loop_cmd]
 
-        try:
-            with self._lock:
-                self._player_proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    preexec_fn=os.setsid
-                )
-                self._current_track = f"📻 {title}"
-                self._last_stream_url = target_url
-                self._last_stream_title = title
-                self._playback_start_time = time.time()
-                self._is_paused = False
-                self._active_stream = True
-            self.logger.info(f"Streaming radio '{title}' from {target_url} on {self.name}.")
-            return True
-        except Exception as e:
-            self.logger.error(f"Error starting radio stream '{title}': {e}")
-            return False
+        def _start_stream():
+            try:
+                with self._lock:
+                    self._player_proc = subprocess.Popen(
+                        cmd,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        preexec_fn=os.setsid
+                    )
+                    self._current_track = f"📻 {title}"
+                    self._last_stream_url = target_url
+                    self._last_stream_title = title
+                    self._playback_start_time = time.time()
+                    self._is_paused = False
+                    self._active_stream = True
+                self.logger.info(f"Streaming radio '{title}' from {target_url} on {self.name}.")
+                return True
+            except Exception as e:
+                self.logger.error(f"Error starting radio stream '{title}': {e}")
+                return False
+
+        if getattr(self, "_defer_next_playback", False):
+            self._defer_next_playback = False
+            self._current_track = f"📻 {title}"
+            self._active_stream = True
+            self._last_stream_url = target_url
+            self._last_stream_title = title
+            return self.defer_playback(_start_stream)
+
+        return _start_stream()
 
     def play_youtube(self, query: str, track_title: str | None = None, force_stream: bool = False, keep_autoplay: bool = False, duration: int = 0) -> bool:
         """Search and play a track from YouTube or local media cache."""
@@ -789,8 +978,12 @@ class BluetoothSpeakerController:
             target = "ADAM - Сильно Сильно"
 
         # ЖОРСТКЕ ТАБУ НА РОСІЙСЬКУ МУЗИКУ ТА КОНТЕНТ
-        RUSSIAN_CHARS = set("ёъыэЁЪЫЭ")
-        if any(ch in RUSSIAN_CHARS for ch in target) or any(w in target.lower() for w in ("російськ", "русск", "по-русски", "російською")):
+        from server.services.ytmusic_service import is_russian_content
+        if (
+            is_russian_content(target)
+            or (track_title and is_russian_content(track_title))
+            or ((target.startswith("http://") or target.startswith("https://")) and _is_blocked_russian_url(target))
+        ):
             self.logger.warning(f"Blocked Russian media playback query: '{target}' (Hard taboo policy)")
             return False
 
@@ -1036,9 +1229,9 @@ class BluetoothSpeakerController:
         volume = self.get_volume()
 
         elapsed = 0
-        if playing and self._playback_start_time:
+        if playing and self._playback_start_time is not None:
             offset = getattr(self, "_playback_offset", 0)
-            if self._is_paused and getattr(self, "_pause_time", None):
+            if self._is_paused and self._pause_time is not None:
                 elapsed = int(self._pause_time - self._playback_start_time) + offset
             else:
                 elapsed = int(time.time() - self._playback_start_time) + offset
@@ -1061,19 +1254,32 @@ class BluetoothSpeakerController:
                 pass
 
         speaker_items = []
+        active_floor: str | None = None
         for s in self.get_configured_speakers():
             smac = s["mac"]
+            sfloor = s.get("floor", "garage")
+            is_active = (smac == self.mac)
+            if is_active:
+                active_floor = sfloor
             speaker_items.append({
                 "mac": smac,
                 "name": s["name"],
-                "floor": s.get("floor", "garage"),
-                "active": (smac == self.mac),
+                "floor": sfloor,
+                "active": is_active,
                 "connected": self.is_connected(smac)
             })
+
+        if active_floor is None:
+            name_upper = (self.name or "").upper()
+            if "JX-BT" in name_upper or "1-Й ПОВЕРХ" in name_upper or "1 ПОВЕРХ" in name_upper or "FLOOR1" in name_upper:
+                active_floor = "floor1"
+            else:
+                active_floor = "garage"
 
         return {
             "mac": self.mac,
             "name": self.name,
+            "floor": active_floor,
             "connected": connected,
             "volume": volume,
             "playing": playing,

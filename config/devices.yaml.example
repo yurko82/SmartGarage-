@@ -31,3 +31,9 @@ owner:
 esp32:
   wifi_bssid: "00:11:22:33:44:06"
   wifi_channel: 6
+
+projector:
+  mac: "00:11:22:33:44:05"
+  ip: "192.0.2.191"
+  dlna_uuid: "00000000-0000-0000-0000-000000000000"
+  name: "HY350MAX"

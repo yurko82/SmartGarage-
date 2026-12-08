@@ -9,6 +9,7 @@ Microsoft (uk-UA-PolinaNeural, uk-UA-OstapNeural). Використовуєть�
 import asyncio
 import io
 import logging
+import time
 from typing import List, Optional
 
 from server.tts.base import (
@@ -87,27 +88,29 @@ class EdgeTTSProvider(TTSProvider):
                     buffer.write(chunk["data"])
             return buffer.getvalue()
 
-        # Виконання асинхронного потоку в окремому loop
-        loop = asyncio.new_event_loop()
-        try:
-            audio_bytes = loop.run_until_complete(
-                asyncio.wait_for(_synthesize(), timeout=self.timeout)
-            )
-        except TimeoutError:
-            raise TTSError(f"Вичерпано таймаут Edge TTS ({self.timeout}с)")
-        except Exception as e:
-            raise TTSError(f"Помилка синтезу Edge TTS: {e}")
-        finally:
-            loop.close()
+        # Виконання асинхронного потоку з підтримкою повторних спроб (retries)
+        last_error = None
+        for attempt in range(max(1, self.max_retries + 1)):
+            loop = asyncio.new_event_loop()
+            try:
+                audio_bytes = loop.run_until_complete(
+                    asyncio.wait_for(_synthesize(), timeout=self.timeout)
+                )
+                if audio_bytes:
+                    return TTSResult(
+                        audio_bytes=audio_bytes,
+                        content_type="audio/mpeg",
+                        provider="edge",
+                        voice_id=chosen_voice,
+                        cached=False,
+                        fallback_used=False,
+                    )
+            except TimeoutError:
+                last_error = TTSError(f"Вичерпано таймаут Edge TTS ({self.timeout}с)")
+            except Exception as e:
+                last_error = TTSError(f"Помилка синтезу Edge TTS: {e}")
+            finally:
+                loop.close()
+            time.sleep(0.3)
 
-        if not audio_bytes:
-            raise TTSError("Edge TTS повернув порожні аудіодані")
-
-        return TTSResult(
-            audio_bytes=audio_bytes,
-            content_type="audio/mpeg",
-            provider="edge",
-            voice_id=chosen_voice,
-            cached=False,
-            fallback_used=False,
-        )
+        raise last_error or TTSError("Edge TTS повернув порожні аудіодані")

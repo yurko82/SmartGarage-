@@ -60,8 +60,9 @@ DEFAULT_MAPPINGS_FILE = get_rf_mappings_file()
 class RfManager:
     @property
     def config_path(self) -> Path:
-        if getattr(self, "_custom_config_path", None):
-            return self._custom_config_path
+        custom = getattr(self, "_custom_config_path", None)
+        if custom is not None:
+            return custom
         from server.utils.paths import get_rf_mappings_file
         return get_rf_mappings_file()
 
@@ -80,8 +81,8 @@ class RfManager:
         self._repeat_counts: dict[str, int] = {}
 
         # Activity log & telemetry metrics
-        self.activity_log = deque(maxlen=100)
-        self.stats = {
+        self.activity_log: deque[dict[str, Any]] = deque(maxlen=100)
+        self.stats: dict[str, Any] = {
             "tx_count": 0,
             "rx_count": 0,
             "burst_dedup_count": 0,
@@ -619,7 +620,7 @@ class RfManager:
             zone_title=btn_name,
             action="off",
             status="success" if executed else "error",
-            details=f"Виконано вимкнення зони {ZONE_DESCRIPTIONS.get(zone, zone)}",
+            details=f"Виконано вимкнення зони {ZONE_DESCRIPTIONS.get(str(zone or ''), str(zone or ''))}",
             protocol=protocol,
             bits=bits,
             delay=delay,

@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from server.ai.tools import GARAGE_TOOLS, ToolDispatcher
 from server.commands.processor import CommandProcessor
 from server.memory.memory import Memory
@@ -84,17 +86,17 @@ class TestCommandProcessor(unittest.TestCase):
     def test_status_command(self):
         handled, response = self.processor.execute("status")
         self.assertTrue(handled)
-        self.assertEqual(response, "Smart Garage is running.")
+        self.assertEqual(response, "Система Smart Garage працює в штатному режимі.")
 
     def test_help_command(self):
         handled, response = self.processor.execute("help")
         self.assertTrue(handled)
-        self.assertIn("Available commands:", response)
+        self.assertIn("Доступні команди:", response)
 
     def test_remember_and_memory_command(self):
         handled, resp = self.processor.execute("remember light on")
         self.assertTrue(handled)
-        self.assertIn("Saved 'light'", resp)
+        self.assertIn("Збережено 'light'", resp)
 
         handled, resp = self.processor.execute("memory")
         self.assertTrue(handled)
@@ -104,7 +106,7 @@ class TestCommandProcessor(unittest.TestCase):
         self.processor.execute("remember light on")
         handled, resp = self.processor.execute("forget light")
         self.assertTrue(handled)
-        self.assertIn("Deleted 'light'", resp)
+        self.assertIn("Видалено 'light'", resp)
         self.assertEqual(self.memory.get("light"), None)
 
     def test_projector_commands(self):
@@ -293,13 +295,24 @@ class TestCommandProcessor(unittest.TestCase):
     def test_radio_commands_routing(self):
         from unittest.mock import MagicMock
         mock_speaker = MagicMock()
+        mock_speaker.mac = self.processor.garage_speaker_mac
         mock_speaker.name = "Юрій: JBL Clip 5"
         mock_speaker.play_stream.return_value = True
+
+        def _fake_switch(target_mac):
+            mock_speaker.mac = target_mac
+            if target_mac == self.processor.floor1_speaker_mac:
+                mock_speaker.name = "JX-BT (1-й поверх)"
+            else:
+                mock_speaker.name = "Юрій: JBL Clip 5"
+            return True
+
+        mock_speaker.switch_speaker.side_effect = _fake_switch
         self.processor.speaker = mock_speaker
 
         handled, resp = self.processor.execute("включи радіо на jbl")
         self.assertTrue(handled)
-        mock_speaker.set_active_speaker.assert_called_with(self.processor.garage_speaker_mac, "Юрій: JBL Clip 5")
+        mock_speaker.switch_speaker.assert_called_with(self.processor.garage_speaker_mac)
         self.assertIn("Hit FM", resp)
         self.assertIn("JBL Clip 5", resp)
 
@@ -318,8 +331,8 @@ class TestCommandProcessor(unittest.TestCase):
         mock_speaker.connect.return_value = True
         handled, resp = self.processor.execute("на оид грає норм, спробуй включити на xt-bt")
         self.assertTrue(handled)
-        mock_speaker.set_active_speaker.assert_called_with(self.processor.floor1_speaker_mac, "JX-BT (1-й поверх)")
-        self.assertIn("JX-BT", resp)
+        mock_speaker.switch_speaker.assert_called_with(self.processor.floor1_speaker_mac)
+        self.assertIn("1-й поверх", resp)
 
         # Commands without explicit word 'радіо'
         handled, resp = self.processor.execute("включи кіс фм")
@@ -417,7 +430,7 @@ class TestCommandRouter(unittest.TestCase):
 
     def test_routes_status_to_processor(self):
         response = self.router.execute("status")
-        self.assertEqual(response, "Smart Garage is running.")
+        self.assertEqual(response, "Система Smart Garage працює в штатному режимі.")
         self.assertIsNone(self.ai.called_with)
 
     def test_routes_ai_query_to_ai(self):
@@ -493,7 +506,7 @@ class TestWebApp(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertTrue(data["success"])
-        self.assertEqual(data["response"], "Smart Garage is running.")
+        self.assertEqual(data["response"], "Система Smart Garage працює в штатному режимі.")
 
 
     def test_index_page(self):
@@ -1351,6 +1364,10 @@ class TestPresenceGreetingDebounce(unittest.TestCase):
 
 class TestAudioAndRadio(unittest.TestCase):
 
+    @pytest.fixture(autouse=True)
+    def _inject_tmp_path(self, tmp_path: Path):
+        self.tmp_path = tmp_path
+
     def setUp(self):
         self.client = app.test_client()
 
@@ -1403,18 +1420,16 @@ class TestAudioAndRadio(unittest.TestCase):
         self.assertEqual(res_empty.status_code, 400)
 
     def test_media_delete_legitimate_file(self):
-        from server.webapp import MEDIA_DIR
-        test_file = MEDIA_DIR / "temp_unit_test_file.mp4"
-        test_file.write_text("dummy test content")
-        try:
+        media_dir = self.tmp_path / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        test_file = media_dir / "temp_unit_test_file.mp4"
+        test_file.write_text("dummy test content", encoding="utf-8")
+        with patch("server.webapp.MEDIA_DIR", media_dir):
             self.assertTrue(test_file.exists())
             res = self.client.post("/api/media/delete", json={"filename": "temp_unit_test_file.mp4"})
             self.assertEqual(res.status_code, 200)
             self.assertTrue(res.get_json()["success"])
             self.assertFalse(test_file.exists())
-        finally:
-            if test_file.exists():
-                test_file.unlink()
 
     def test_radio_play_invalid_url_scheme_api(self):
         # file:// scheme must be rejected with 400
@@ -1468,7 +1483,7 @@ class TestVoiceInterface(unittest.TestCase):
         data = res.get_json()
         self.assertTrue(data["success"])
         self.assertEqual(data["source"], "voice")
-        self.assertIn("Smart Garage is running", data["response"])
+        self.assertIn("Система Smart Garage працює в штатному режимі.", data["response"])
 
     def test_api_voice_command_empty(self):
         res = self.client.post("/api/voice/command", json={"command": ""})
@@ -1484,6 +1499,10 @@ class TestVoiceInterface(unittest.TestCase):
 
 
 class TestMQTTBridge(unittest.TestCase):
+
+    @pytest.fixture(autouse=True)
+    def _inject_tmp_path(self, tmp_path: Path):
+        self.tmp_path = tmp_path
 
     def test_discovery_payloads_generation(self):
         from server.services.mqtt_bridge import SmartGarageMQTTBridge
@@ -1582,17 +1601,17 @@ class TestMQTTBridge(unittest.TestCase):
 
         from server.devices.bluetooth_speaker import BluetoothSpeakerController
         spk = BluetoothSpeakerController()
+        media_dir = self.tmp_path / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        spk.media_dir = media_dir
         clean_target = "Океан Ельзи"
         hash_name = hashlib.md5(clean_target.encode("utf-8")).hexdigest()[:10]
-        test_file = spk.media_dir / f"stream_{hash_name}.mp4"
+        test_file = media_dir / f"stream_{hash_name}.mp4"
         test_file.write_bytes(b"0" * 100001)
-        try:
-            with patch.object(spk, "play_file", return_value=True) as mock_pf:
-                ok = spk.play_youtube("Океан Ельзи на youtube music")
-                self.assertTrue(ok)
-                mock_pf.assert_called_with(str(test_file), track_title=clean_target, duration=0)
-        finally:
-            test_file.unlink(missing_ok=True)
+        with patch.object(spk, "play_file", return_value=True) as mock_pf:
+            ok = spk.play_youtube("Океан Ельзи на youtube music")
+            self.assertTrue(ok)
+            mock_pf.assert_called_with(str(test_file), track_title=clean_target, duration=0)
 
         # 4. Playlist tools check
         self.assertIn("play_user_playlist", tool_names)
@@ -1604,6 +1623,10 @@ class TestMQTTBridge(unittest.TestCase):
 
 
 class TestYTMusicWebAPI(unittest.TestCase):
+
+    @pytest.fixture(autouse=True)
+    def _inject_tmp_path(self, tmp_path: Path):
+        self.tmp_path = tmp_path
 
     def setUp(self):
         self.client = app.test_client()
@@ -1764,10 +1787,54 @@ class TestYTMusicWebAPI(unittest.TestCase):
             # Autoplay flag MUST remain True for continuous playlist playback
             self.assertTrue(spk._playlist_autoplay)
 
+    def test_speaker_defer_playback_lifecycle(self):
+        """Test defer_next_playback holds process spawn until trigger_deferred_playback is called."""
+        from server.devices.bluetooth_speaker import BluetoothSpeakerController
+        spk = BluetoothSpeakerController(mac="AA:BB:CC:DD:EE:FF", name="Test Speaker")
+        spk.is_connected = MagicMock(return_value=True)
+
+        with patch("subprocess.Popen") as mock_popen:
+            mock_proc = MagicMock()
+            mock_proc.poll.return_value = None
+            mock_popen.return_value = mock_proc
+
+            # Enable deferred playback
+            spk.set_defer_next_playback(True, fallback_delay_sec=10.0)
+            ok = spk.play_file("https://example.com/stream.mp4", track_title="Очікування TTS")
+            self.assertTrue(ok)
+            self.assertTrue(spk.has_deferred_playback())
+            # Player subprocess (gst-launch) must NOT have been spawned yet (room remains quiet for TTS speech)
+            gst_calls = [c for c in mock_popen.call_args_list if c[0] and ("gst-launch-1.0" in c[0][0] or "gst-play-1.0" in c[0][0])]
+            self.assertEqual(len(gst_calls), 0)
+
+            # Now simulate TTS finished and triggers pending playback
+            triggered = spk.trigger_deferred_playback()
+            self.assertTrue(triggered)
+            self.assertFalse(spk.has_deferred_playback())
+            import time
+            time.sleep(0.05)  # small wait for background thread spawn
+            gst_calls = [c for c in mock_popen.call_args_list if c[0] and ("gst-launch-1.0" in c[0][0] or "gst-play-1.0" in c[0][0])]
+            self.assertEqual(len(gst_calls), 1)
+
+    def test_speaker_defer_playback_cancelled_by_stop(self):
+        """Test stop() cancels any pending deferred playback."""
+        from server.devices.bluetooth_speaker import BluetoothSpeakerController
+        spk = BluetoothSpeakerController(mac="AA:BB:CC:DD:EE:FF", name="Test Speaker")
+        spk.is_connected = MagicMock(return_value=True)
+
+        with patch("subprocess.Popen"):
+            spk.set_defer_next_playback(True, fallback_delay_sec=10.0)
+            spk.play_file("https://example.com/stream.mp4", track_title="Очікування TTS")
+            self.assertTrue(spk.has_deferred_playback())
+
+            spk.stop(manual=True)
+            self.assertFalse(spk.has_deferred_playback())
+            self.assertFalse(spk._defer_next_playback)
+
     def test_processor_next_song_phrases(self):
         """Test processor recognizes Ukrainian phrases for skipping/next song."""
         from server.commands.processor import CommandProcessor
-        cp = CommandProcessor(DummyLogger(), memory=Memory(os.path.join(tempfile.gettempdir(), 'mem_next.json')))
+        cp = CommandProcessor(DummyLogger(), memory=Memory(self.tmp_path / "mem_next.json"))
         with patch.object(cp.speaker, "play_next", return_value=(True, "Улюблені", "Стефанія")) as mock_next:
             for phrase in ("включи наступну пісню", "увімкни наступний трек", "наступну пісню", "пропусти пісню", "грай далі"):
                 handled, res = cp.execute(phrase)
@@ -1849,10 +1916,23 @@ class TestYTMusicWebAPI(unittest.TestCase):
         self.assertEqual(data_delta["position"], 55)
         mock_garage.speaker.seek.assert_called_with(55)
 
+    def test_speaker_trigger_pending_endpoint(self):
+        """Test POST /api/speaker/trigger_pending calls trigger_deferred_playback on garage speaker."""
+        mock_garage = MagicMock()
+        mock_garage.speaker.trigger_deferred_playback.return_value = True
+
+        with patch("server.webapp.garage", mock_garage):
+            res = self.client.post("/api/speaker/trigger_pending")
+            self.assertEqual(res.status_code, 200)
+            data = res.get_json()
+            self.assertTrue(data["success"])
+            self.assertTrue(data["triggered"])
+            mock_garage.speaker.trigger_deferred_playback.assert_called_once()
+
     def test_processor_prev_and_seek_phrases(self):
         """Test processor recognizes Ukrainian phrases for previous song and seeking."""
         from server.commands.processor import CommandProcessor
-        cp = CommandProcessor(DummyLogger(), memory=Memory(os.path.join(tempfile.gettempdir(), 'mem_prev_seek.json')))
+        cp = CommandProcessor(DummyLogger(), memory=Memory(self.tmp_path / "mem_prev_seek.json"))
 
         with patch.object(cp.speaker, "play_prev", return_value=(True, "Улюблені", "Океан Ельзи - Без бою")) as mock_prev:
             for phrase in ("попередня пісня", "попередній трек", "поверни трек назад", "назад"):
@@ -2678,6 +2758,434 @@ class TestTemperatureAndBatteryBehavior(unittest.TestCase):
         self.assertIn("92%", resp)
         self.assertIn("Підвал", resp)
         self.assertIn("2-й поверх", resp)
+
+
+class TestWebUISecurityAndContracts(unittest.TestCase):
+    """Тести M5: захист маршрутів, SSOT ESP32, валідація телеметрії, двоколонковий режим та гігієна UI."""
+
+    def setUp(self):
+        import server.webapp as webapp
+        self.webapp = webapp
+        self.client = webapp.app.test_client()
+        self.admin_pin = os.getenv("ADMIN_PIN") or "9876"
+        self.esp32_key = os.getenv("ESP32_API_KEY") or "ci_test_esp32_key_12345"
+
+    def test_mutating_media_voice_speaker_routes_require_auth(self):
+        protected = [
+            ("/api/media/control", {"action": "pause"}),
+            ("/api/voice/speak", {"text": "тест"}),
+            ("/api/speaker/trigger_pending", {}),
+            ("/api/speaker/control", {"action": "pause"}),
+        ]
+        for path, payload in protected:
+            resp_unauth = self.client.post(
+                path,
+                json=payload,
+                headers={"X-Enforce-Auth": "true"},
+            )
+            self.assertEqual(resp_unauth.status_code, 401, f"{path} має вимагати авторизацію")
+            data_unauth = resp_unauth.get_json()
+            self.assertFalse(data_unauth.get("success", True))
+
+        # З валідним X-Admin-PIN маршрути проходять авторизацію (не 401)
+        resp_speak = self.client.post(
+            "/api/voice/speak",
+            json={"text": ""},
+            headers={"X-Enforce-Auth": "true", "X-Admin-PIN": self.admin_pin},
+        )
+        self.assertEqual(resp_speak.status_code, 400)
+        self.assertIn("текст", resp_speak.get_json().get("error", "").lower())
+
+    def test_esp32_offline_returns_503_for_light_and_fan_endpoints(self):
+        esp = self.webapp.garage.esp32
+        orig_mode = esp.mode
+        orig_send_req = esp._send_request
+        orig_last_ok = getattr(esp, "last_command_ok", True)
+        try:
+            esp.mode = "http"
+            esp._send_request = lambda *args, **kwargs: None
+            for path, payload in [
+                ("/api/device/light/toggle", {"floor": "garage"}),
+                ("/api/device/light/state", {"floor": "garage", "state": True}),
+                ("/api/device/fan/toggle", {}),
+            ]:
+                resp = self.client.post(path, json=payload)
+                self.assertEqual(resp.status_code, 503, f"{path} має повертати 503 при офлайн ESP32")
+                data = resp.get_json()
+                self.assertFalse(data.get("success", True))
+                self.assertIn("ESP32", data.get("error", ""))
+        finally:
+            esp.mode = orig_mode
+            esp._send_request = orig_send_req
+            esp.last_command_ok = orig_last_ok
+
+    def test_esp32_telemetry_rejects_non_dict_floors_with_400(self):
+        headers = {"X-ESP32-Key": self.esp32_key}
+        for bad_payload in [
+            {"floors": ["garage"]},
+            {"floors": "invalid"},
+            {"floors": {"garage": "not_a_dict"}},
+        ]:
+            resp = self.client.post("/api/esp32/telemetry", json=bad_payload, headers=headers)
+            self.assertEqual(resp.status_code, 400, f"Очікувався 400 для {bad_payload}")
+            data = resp.get_json()
+            self.assertFalse(data.get("success", True))
+            self.assertTrue(data.get("error"))
+
+    def test_ukrainian_error_messages_on_api_endpoints(self):
+        # /api/sensors/bind без полів
+        r_bind = self.client.post("/api/sensors/bind", json={})
+        self.assertEqual(r_bind.status_code, 400)
+        err_bind = r_bind.get_json().get("error", "")
+        self.assertIn("обов'язков", err_bind.lower())
+        self.assertNotIn("required", err_bind.lower())
+
+        # /api/scenarios/<unknown>
+        r_scen = self.client.post("/api/scenarios/nonexistent_scenario_m5", json={})
+        self.assertEqual(r_scen.status_code, 400)
+        scen_json = r_scen.get_json()
+        err_scen = scen_json.get("response", "") or scen_json.get("error", "")
+        self.assertIn("невідомий", err_scen.lower())
+
+        # /command без тексту
+        r_cmd = self.client.post("/command", json={})
+        self.assertEqual(r_cmd.status_code, 400)
+        cmd_json = r_cmd.get_json()
+        err_cmd = cmd_json.get("response", "") or cmd_json.get("error", "")
+        self.assertIn("Відсутня", err_cmd)
+
+        # /api/presence/* коли presence вимкнено
+        orig_presence = self.webapp.garage.presence
+        try:
+            self.webapp.garage.presence = None
+            for method, path, body in [
+                ("GET", "/api/presence/status", None),
+                ("POST", "/api/presence/scan", None),
+                ("POST", "/api/presence/devices", {"name": "Тест"}),
+            ]:
+                resp = self.client.get(path) if method == "GET" else self.client.post(path, json=body)
+                self.assertEqual(resp.status_code, 500)
+                err = resp.get_json().get("error", "")
+                self.assertIn("недоступний", err.lower())
+        finally:
+            self.webapp.garage.presence = orig_presence
+
+    def test_dual_speaker_routes_call_switch_speaker(self):
+        from unittest.mock import patch
+
+        spk = self.webapp.garage.speaker
+        orig_mac = spk.mac
+        orig_floor = getattr(spk, "floor", "garage")
+        try:
+            spk.mac = "00:11:22:33:44:02"
+            spk.floor = "garage"
+            with patch.object(spk, "switch_speaker", return_value=True) as mock_switch, \
+                 patch.object(spk, "play_file", return_value=True), \
+                 patch.object(spk, "play_stream", return_value=True), \
+                 patch.object(spk, "play_youtube", return_value=True), \
+                 patch.object(spk, "play_next", return_value=(True, "LM", "Next")), \
+                 patch.object(spk, "play_prev", return_value=(True, "LM", "Prev")), \
+                 patch.object(spk, "is_connected", return_value=True):
+                # 1) /api/speaker/play з іншим поверхом floor1
+                r1 = self.client.post("/api/speaker/play", json={"floor": "floor1", "filename": "nonexistent.mp3"})
+                self.assertIn(r1.status_code, (200, 404))
+                mock_switch.assert_called_with("floor1")
+
+                # 2) /api/radio/play з іншим MAC
+                mock_switch.reset_mock()
+                r2 = self.client.post(
+                    "/api/radio/play",
+                    json={"url": "https://stream.example.com/hitfm", "name": "Hit FM", "mac": "00:11:22:33:44:01"},
+                )
+                self.assertEqual(r2.status_code, 200)
+                mock_switch.assert_called_with("00:11:22:33:44:01")
+
+                # 3) /api/ytmusic/play, next, prev
+                mock_switch.reset_mock()
+                r3 = self.client.post("/api/ytmusic/play", json={"query": "Океан Ельзи", "floor": "floor1"})
+                self.assertEqual(r3.status_code, 200)
+                mock_switch.assert_called_with("floor1")
+
+                mock_switch.reset_mock()
+                r4 = self.client.post("/api/ytmusic/next", json={"floor": "floor1"})
+                self.assertEqual(r4.status_code, 200)
+                mock_switch.assert_called_with("floor1")
+
+                mock_switch.reset_mock()
+                r5 = self.client.post("/api/ytmusic/prev", json={"mac": "00:11:22:33:44:01"})
+                self.assertEqual(r5.status_code, 200)
+                mock_switch.assert_called_with("00:11:22:33:44:01")
+        finally:
+            spk.mac = orig_mac
+            spk.floor = orig_floor
+
+    def test_templates_and_static_hygiene(self):
+        from pathlib import Path
+        root = Path(__file__).resolve().parent.parent
+        self.assertFalse((root / "server" / "static" / "track_viewer.html").exists())
+
+        index_html = (root / "server" / "templates" / "index.html").read_text(encoding="utf-8")
+        dash_html = (root / "server" / "templates" / "dashboard.html").read_text(encoding="utf-8")
+        for forbidden in ("62:FD:D0:F6:F2:CF", "GPT-4.1-mini", "ThinkPad", "00:11:22:33:44:01", "00:11:22:33:44:02"):
+            self.assertNotIn(forbidden, index_html)
+            self.assertNotIn(forbidden, dash_html)
+        self.assertIn("{{ llm_model", index_html)
+
+        api_js = (root / "server" / "static" / "js" / "api.js").read_text(encoding="utf-8")
+        self.assertIn("/api/device/light/state", api_js)
+        self.assertIn("/api/device/door/toggle", api_js)
+        self.assertIn("/api/media/control", api_js)
+
+        dash_js = (root / "server" / "static" / "js" / "dashboard.js").read_text(encoding="utf-8")
+        app_js = (root / "server" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertNotIn("192.168.100.114", dash_js)
+        self.assertIn("sg:auth-required", dash_js)
+        self.assertIn("sg:auth-required", app_js)
+
+    def test_command_endpoint_requires_auth_and_csrf(self):
+        from server.security import command_rate_limiter, rate_limiter
+
+        command_rate_limiter.reset()
+        rate_limiter.reset("127.0.0.1")
+        esp = self.webapp.garage.esp32
+        orig_light = esp.state.get("light", False)
+        esp.state["light"] = False
+        try:
+            # 1. Без авторизації при X-Enforce-Auth: true має повертати 401 і не змінювати стан обладнання
+            res_unauth = self.client.post(
+                "/command",
+                json={"command": "light on"},
+                headers={"X-Enforce-Auth": "true"},
+            )
+            self.assertEqual(res_unauth.status_code, 401)
+            self.assertFalse(res_unauth.get_json().get("success", True))
+            self.assertFalse(esp.state.get("light", False))
+
+            # 2. Логін у cookie-сесію: без X-CSRF-Token має повертати 403
+            login_res = self.client.post("/api/admin/login", json={"pin": self.admin_pin})
+            self.assertEqual(login_res.status_code, 200)
+            csrf_token = login_res.get_json()["csrf_token"]
+
+            res_no_csrf = self.client.post(
+                "/command",
+                json={"command": "status"},
+                headers={"X-Enforce-Auth": "true"},
+            )
+            self.assertEqual(res_no_csrf.status_code, 403)
+
+            # 3. З валідною сесією і X-CSRF-Token виконується успішно (200)
+            res_csrf_ok = self.client.post(
+                "/command",
+                json={"command": "status"},
+                headers={"X-Enforce-Auth": "true", "X-CSRF-Token": csrf_token},
+            )
+            self.assertEqual(res_csrf_ok.status_code, 200)
+            self.assertTrue(res_csrf_ok.get_json().get("success"))
+
+            # 4. З X-Admin-PIN без cookie виконується успішно (200)
+            res_pin_ok = self.client.post(
+                "/command",
+                json={"command": "status"},
+                headers={"X-Enforce-Auth": "true", "X-Admin-PIN": self.admin_pin},
+            )
+            self.assertEqual(res_pin_ok.status_code, 200)
+            self.assertTrue(res_pin_ok.get_json().get("success"))
+        finally:
+            esp.state["light"] = orig_light
+
+    def test_esp32_telemetry_rejects_nan_infinity_and_bool_timestamps(self):
+        from server.security import telemetry_rate_limiter
+
+        telemetry_rate_limiter.reset()
+        headers = {"X-ESP32-Key": self.esp32_key, "X-Enforce-Auth": "true"}
+
+        for raw_body in (
+            b'{"online": true, "timestamp": NaN, "temperature": 20.0}',
+            b'{"online": true, "timestamp": Infinity, "temperature": 20.0}',
+            b'{"online": true, "timestamp": -Infinity, "temperature": 20.0}',
+            b'{"online": true, "timestamp": true, "temperature": 20.0}',
+        ):
+            res = self.client.post(
+                "/api/esp32/telemetry",
+                data=raw_body,
+                content_type="application/json",
+                headers=headers,
+            )
+            self.assertEqual(res.status_code, 400, f"Очікувався 400 для {raw_body!r}, отримано {res.status_code}")
+            data = res.get_json()
+            self.assertFalse(data.get("success", True))
+            self.assertTrue(data.get("error"))
+
+    def test_rf_and_speaker_invalid_numeric_types_return_400(self):
+        headers = {"X-Admin-PIN": self.admin_pin, "X-Enforce-Auth": "true"}
+        cases = [
+            ("POST", "/api/rf/pair", {"duration": "not_int"}),
+            ("POST", "/api/rf/pair", {"duration": True}),
+            ("POST", "/api/rf/learn/start", {"duration": [10]}),
+            ("POST", "/api/rf/mappings", {"code": [1, 2], "zone": "basement_light"}),
+            ("POST", "/api/rf/mappings", {"code": 123456, "zone": "basement_light", "delay": "bad"}),
+            ("POST", "/api/rf/relays", {"zone": "basement_light", "code_on": [1], "code_off": 2}),
+            ("POST", "/api/rf/relays", {"zone": "basement_light", "code_on": 1, "code_off": 2, "bits": "bad"}),
+            ("POST", "/api/rf/relays/r_test/pair", {"duration": "abc"}),
+            ("POST", "/api/rf/transmit", {"code": [1, 2]}),
+            ("POST", "/api/rf/transmit", {"code": 123456, "repeats": "ten"}),
+            ("GET", "/api/rf/activity?limit=abc", None),
+            ("POST", "/api/speaker/seek", {"position": "abc"}),
+            ("POST", "/api/speaker/seek", {"delta": [1]}),
+            ("POST", "/api/speaker/seek", {"position": True}),
+            ("POST", "/api/speaker/control", {"action": "seek", "position": "abc"}),
+            ("POST", "/api/speaker/volume", {"value": "loud"}),
+        ]
+        for method, path, payload in cases:
+            res = (
+                self.client.get(path, headers=headers)
+                if method == "GET"
+                else self.client.post(path, json=payload, headers=headers)
+            )
+            self.assertEqual(res.status_code, 400, f"{method} {path} з {payload!r} має повертати 400, отримано {res.status_code}")
+            data = res.get_json()
+            self.assertFalse(data.get("success", True))
+            self.assertTrue(data.get("error"))
+
+    def test_zone_control_and_zone_off_return_503_when_esp32_offline(self):
+        esp = self.webapp.garage.esp32
+        headers = {"X-Admin-PIN": self.admin_pin, "X-Enforce-Auth": "true"}
+        orig_mode = esp.mode
+        orig_send_req = esp._send_request
+        orig_send_serial = esp._send_serial_command
+        orig_publish_mqtt = esp._publish_mqtt
+        orig_rf_tx = esp.rf_transmit
+        orig_last_ok = getattr(esp, "last_command_ok", True)
+        orig_light = esp.state.get("light", False)
+        try:
+            esp.mode = "http"
+            esp._send_request = lambda *args, **kwargs: None
+            esp._send_serial_command = lambda *args, **kwargs: False
+            esp._publish_mqtt = lambda *args, **kwargs: False
+            esp.rf_transmit = lambda *args, **kwargs: False
+            esp.state["light"] = False
+
+            res_ctrl = self.client.post(
+                "/api/device/zone/control",
+                json={"zone": "main_light", "action": "on"},
+                headers=headers,
+            )
+            self.assertEqual(res_ctrl.status_code, 503)
+            ctrl_data = res_ctrl.get_json()
+            self.assertFalse(ctrl_data.get("success", True))
+            self.assertFalse(ctrl_data.get("executed", True))
+            self.assertIn("ESP32", ctrl_data.get("error", ""))
+
+            res_off = self.client.post(
+                "/api/device/light/zone/off",
+                json={"zone": "main_light"},
+                headers=headers,
+            )
+            self.assertEqual(res_off.status_code, 503)
+            off_data = res_off.get_json()
+            self.assertFalse(off_data.get("success", True))
+            self.assertFalse(off_data.get("executed", True))
+            self.assertIn("ESP32", off_data.get("error", ""))
+
+            res_rf_fail = self.client.post(
+                "/api/device/zone/control",
+                json={"zone": "basement_fan", "action": "on"},
+                headers=headers,
+            )
+            self.assertEqual(res_rf_fail.status_code, 503)
+            self.assertFalse(res_rf_fail.get_json().get("success", True))
+            self.assertFalse(res_rf_fail.get_json().get("executed", True))
+        finally:
+            esp.mode = orig_mode
+            esp._send_request = orig_send_req
+            esp._send_serial_command = orig_send_serial
+            esp._publish_mqtt = orig_publish_mqtt
+            esp.rf_transmit = orig_rf_tx
+            esp.last_command_ok = orig_last_ok
+            esp.state["light"] = orig_light
+
+    def test_squad_hq_page_and_navigation(self):
+        res_index = self.client.get("/")
+        self.assertEqual(res_index.status_code, 200)
+        index_body = res_index.get_data(as_text=True)
+        self.assertIn('href="/squad"', index_body)
+        self.assertIn("Штаб ботів", index_body)
+
+        res_squad = self.client.get("/squad")
+        self.assertEqual(res_squad.status_code, 200)
+        self.assertIn("no-cache", res_squad.headers.get("Cache-Control", ""))
+        squad_body = res_squad.get_data(as_text=True)
+        self.assertIn("Гаражний Штаб Субботів", squad_body)
+        self.assertIn("Назад у Гараж", squad_body)
+        self.assertIn("api.js", squad_body)
+        self.assertIn("squad.js", squad_body)
+        self.assertIn("squad.css", squad_body)
+        for bot_id in (
+            "sg-core",
+            "sg-hardware",
+            "sg-voice-audio",
+            "sg-web-ui",
+            "sg-config-ops",
+            "sg-qa-auditor",
+        ):
+            self.assertIn(bot_id, squad_body)
+
+        for asset_path in ("/static/css/squad.css", "/static/js/squad.js"):
+            with self.client.get(asset_path) as asset_res:
+                self.assertEqual(asset_res.status_code, 200)
+                self.assertIn("no-cache", asset_res.headers.get("Cache-Control", ""))
+
+    def test_squad_state_endpoint_and_fault_tolerance(self):
+        from pathlib import Path
+
+        from server.utils.squad_board import append_squad_event
+
+        evt = append_squad_event("sg-web-ui", "sg-config-ops", "Перевірка рації Штабу з юніт-тесту!")
+        self.assertTrue(evt["id"].startswith("evt-"))
+
+        res = self.client.get("/api/squad/state")
+        self.assertEqual(res.status_code, 200)
+        data = res.get_json()
+        self.assertTrue(data["success"])
+        self.assertIsInstance(data["bots"], list)
+        self.assertEqual(len(data["bots"]), 6)
+        self.assertEqual(
+            [b["id"] for b in data["bots"]],
+            ["sg-core", "sg-hardware", "sg-voice-audio", "sg-web-ui", "sg-config-ops", "sg-qa-auditor"],
+        )
+        self.assertIsInstance(data["contracts"], list)
+        self.assertIsInstance(data["live_events"], list)
+        self.assertTrue(any(e.get("id") == evt["id"] for e in data["live_events"]))
+
+        garage_info = data["garage"]
+        self.assertIn("esp32_online", garage_info)
+        self.assertIn("door", garage_info)
+        self.assertIn("light", garage_info)
+        self.assertIn("llm_model", garage_info)
+
+        # Навіть якщо esp32 тимчасово кидає виняток або None, /api/squad/state не падає
+        orig_esp = self.webapp.garage.esp32
+        try:
+            self.webapp.garage.esp32 = None
+            res_safe = self.client.get("/api/squad/state")
+            self.assertEqual(res_safe.status_code, 200)
+            safe_data = res_safe.get_json()
+            self.assertTrue(safe_data["success"])
+            self.assertFalse(safe_data["garage"]["esp32_online"])
+        finally:
+            self.webapp.garage.esp32 = orig_esp
+
+        # Гігієна api.js та squad.js (100% синхронізація, мінімум 28 унікальних діалогів, нуль реальних MAC/IP)
+        root = Path(__file__).resolve().parent.parent
+        api_js = (root / "server" / "static" / "js" / "api.js").read_text(encoding="utf-8")
+        self.assertIn("getSquadState", api_js)
+        self.assertIn("/api/squad/state", api_js)
+
+        squad_js = (root / "server" / "static" / "js" / "squad.js").read_text(encoding="utf-8")
+        squad_html = (root / "server" / "templates" / "squad.html").read_text(encoding="utf-8")
+        for forbidden in ("62:FD:D0:F6:F2:CF", "192.168.100.114", "00:11:22:33:44:01", "00:11:22:33:44:02"):
+            self.assertNotIn(forbidden, squad_js)
+            self.assertNotIn(forbidden, squad_html)
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 # Таблиця цін OpenRouter на моделі (USD за 1M токенів)
 MODEL_PRICING: dict[str, dict[str, float]] = {
     # Baseline
+    "google/gemini-3-flash-preview": {"prompt": 0.50, "completion": 3.00},
     "google/gemini-2.5-flash": {"prompt": 0.30, "completion": 2.50},
     # Швидший та дешевший кандидат
     "google/gemini-2.5-flash-lite": {"prompt": 0.10, "completion": 0.40},
@@ -269,12 +270,12 @@ class OpenRouterClient:
             or ""
         ).strip()
 
-        # 2. Модель: за замовчуванням baseline google/gemini-2.5-flash
+        # 2. Модель: за замовчуванням baseline google/gemini-3-flash-preview
         self.model = (
             model
             or os.getenv("OPENROUTER_MODEL")
             or llm_cfg.get("model")
-            or "google/gemini-2.5-flash"
+            or "google/gemini-3-flash-preview"
         ).strip().replace("openrouter/", "")
 
         # 2.1 Резервна модель (fallback): за замовчуванням openai/gpt-4o-mini
@@ -505,7 +506,12 @@ class OpenRouterClient:
             return self._send_single_model_completion(
                 target_model, messages, tools, tool_choice, timeout, reserved_amount=reserved_amount
             )
-        except (OpenRouterRateLimitError, OpenRouterServerError, OpenRouterTimeoutError, OpenRouterConnectionError) as err:
+        except (
+            OpenRouterRateLimitError,
+            OpenRouterServerError,
+            OpenRouterTimeoutError,
+            OpenRouterConnectionError,
+        ) as err:
             if target_model != self.fallback_model and self.fallback_model:
                 logger.warning(
                     f"[OpenRouter] Primary model '{target_model}' failed ({err}). "

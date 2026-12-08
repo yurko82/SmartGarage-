@@ -5,18 +5,28 @@ with correlation IDs, sanitizing secrets (passwords, PINs, tokens).
 """
 import json
 import logging
-import os
 import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
-AUDIT_LOG_DIR = Path("logs")
-AUDIT_LOG_DIR.mkdir(parents=True, exist_ok=True)
-AUDIT_LOG_FILE = AUDIT_LOG_DIR / "audit.log"
+from server.utils.paths import get_logs_dir
 
 logger = logging.getLogger("AuditLogger")
+
+
+def get_audit_log_dir() -> Path:
+    """Return the active audit log directory, respecting SMARTGARAGE_DATA_DIR."""
+    log_dir = get_logs_dir()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    return log_dir
+
+
+def get_audit_log_file() -> Path:
+    """Return the active audit log file path dynamically."""
+    return get_audit_log_dir() / "audit.log"
+
 
 # Sensitive key patterns that must be redacted
 SENSITIVE_KEYS = {
@@ -33,7 +43,7 @@ def sanitize_data(data: Any) -> Any:
             k_lower = str(k).lower()
             if any(s in k_lower for s in SENSITIVE_KEYS):
                 sanitized[k] = "[REDACTED]"
-            elif isinstance(v, (dict, list)):
+            elif isinstance(v, (dict, list, str)):
                 sanitized[k] = sanitize_data(v)
             else:
                 sanitized[k] = v
@@ -89,7 +99,8 @@ def audit_log(
     log_line = json.dumps(entry, ensure_ascii=False)
 
     try:
-        with open(AUDIT_LOG_FILE, "a", encoding="utf-8") as f:
+        log_file = get_audit_log_file()
+        with open(log_file, "a", encoding="utf-8") as f:
             f.write(log_line + "\n")
     except Exception as e:
         logger.error(f"Failed to write audit log: {e}")

@@ -1,0 +1,1448 @@
+/* ==========================================================================
+   Гаражний Штаб Субботів (/squad) — Стилі темної кібер-гаражної майстерні
+   ========================================================================== */
+
+:root {
+    --sq-bg-deep: #070b14;
+    --sq-bg-panel: rgba(15, 23, 42, 0.88);
+    --sq-bg-desk: rgba(20, 30, 52, 0.92);
+    --sq-border: rgba(56, 189, 248, 0.24);
+    --sq-cyan: #38bdf8;
+    --sq-amber: #f59e0b;
+    --sq-purple: #a855f7;
+    --sq-pink: #ec4899;
+    --sq-blue: #3b82f6;
+    --sq-green: #22c55e;
+    --sq-red: #ef4444;
+}
+
+* {
+    box-sizing: border-box;
+}
+
+body.squad-body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at 38% 45%, #111d36 0%, #090f1d 55%, #050811 100%);
+    color: var(--text-primary, #f8fafc);
+    font-family: var(--font-family, system-ui, -apple-system, sans-serif);
+    overflow-x: hidden;
+    position: relative;
+}
+
+/* Фонова кібер-сітка цеху */
+.workshop-bg-grid {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+        linear-gradient(rgba(56, 189, 248, 0.05) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(56, 189, 248, 0.05) 1px, transparent 1px);
+    background-size: 38px 38px;
+    z-index: 0;
+}
+
+.workshop-vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(circle at center, transparent 45%, rgba(2, 6, 23, 0.72) 100%);
+    z-index: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Верхня шапка Штабу
+   -------------------------------------------------------------------------- */
+.squad-topbar {
+    position: relative;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 22px;
+    background: rgba(10, 16, 30, 0.9);
+    border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+    backdrop-filter: blur(12px);
+    flex-wrap: wrap;
+}
+
+.topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.back-garage-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    background: rgba(30, 41, 59, 0.9);
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    color: #e2e8f0;
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 0.9rem;
+    transition: all 0.2s ease;
+}
+
+.back-garage-btn:hover {
+    border-color: var(--sq-cyan);
+    color: #ffffff;
+    box-shadow: 0 0 16px rgba(56, 189, 248, 0.3);
+    transform: translateX(-2px);
+}
+
+.hq-brand {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.hq-badge-icon {
+    font-size: 1.75rem;
+    filter: drop-shadow(0 0 10px rgba(245, 158, 11, 0.45));
+}
+
+.hq-title {
+    margin: 0;
+    font-size: 1.22rem;
+    letter-spacing: 0.3px;
+    background: linear-gradient(90deg, #f8fafc, #38bdf8, #f59e0b);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+}
+
+.hq-subtitle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: #94a3b8;
+    margin-top: 2px;
+}
+
+.llm-pill {
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.14);
+    border: 1px solid rgba(56, 189, 248, 0.32);
+    color: #7dd3fc;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.72rem;
+}
+
+.topbar-telemetry {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.mini-stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    font-size: 0.8rem;
+    color: #cbd5e1;
+}
+
+.mini-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #64748b;
+}
+
+.mini-dot.online {
+    background: var(--sq-green);
+    box-shadow: 0 0 10px var(--sq-green);
+}
+
+.mini-dot.offline {
+    background: var(--sq-amber);
+    box-shadow: 0 0 8px var(--sq-amber);
+}
+
+.live-sync-pill {
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fecaca;
+    background: rgba(127, 29, 29, 0.28);
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+.sync-pulse {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ef4444;
+    animation: pulseLive 1.4s infinite ease-in-out;
+}
+
+@keyframes pulseLive {
+    0%, 100% { transform: scale(1); opacity: 1; box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.7); }
+    50% { transform: scale(1.25); opacity: 0.75; box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
+
+/* --------------------------------------------------------------------------
+   Панель кнопок керування ареною
+   -------------------------------------------------------------------------- */
+.arena-controls-bar {
+    position: relative;
+    z-index: 9;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 10px 20px;
+    background: rgba(15, 23, 42, 0.72);
+    border-bottom: 1px solid rgba(51, 65, 85, 0.65);
+    flex-wrap: wrap;
+}
+
+.banter-toggle-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(30, 41, 59, 0.9);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    cursor: pointer;
+    user-select: none;
+    font-size: 0.86rem;
+    font-weight: 600;
+}
+
+.banter-toggle-wrap input {
+    display: none;
+}
+
+.banter-slider {
+    width: 36px;
+    height: 20px;
+    border-radius: 999px;
+    background: #475569;
+    position: relative;
+    transition: background 0.25s ease;
+}
+
+.banter-slider::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #ffffff;
+    transition: transform 0.25s ease;
+}
+
+.banter-toggle-wrap input:checked + .banter-slider {
+    background: linear-gradient(90deg, #0ea5e9, #22c55e);
+    box-shadow: 0 0 10px rgba(34, 197, 94, 0.45);
+}
+
+.banter-toggle-wrap input:checked + .banter-slider::after {
+    transform: translateX(16px);
+}
+
+.ctrl-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 15px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(30, 41, 59, 0.92);
+    color: #f8fafc;
+    font-size: 0.86rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.18s ease;
+}
+
+.ctrl-btn:hover {
+    transform: translateY(-1px);
+    border-color: var(--sq-cyan);
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.6);
+}
+
+.ctrl-btn:active {
+    transform: translateY(1px);
+}
+
+.ctrl-fire {
+    border-color: rgba(245, 158, 11, 0.55);
+    background: linear-gradient(135deg, rgba(120, 53, 15, 0.55), rgba(30, 41, 59, 0.95));
+}
+.ctrl-fire:hover {
+    border-color: #fbbf24;
+    box-shadow: 0 0 18px rgba(245, 158, 11, 0.38);
+}
+
+.ctrl-rush {
+    border-color: rgba(239, 68, 68, 0.6);
+    background: linear-gradient(135deg, rgba(127, 29, 29, 0.65), rgba(88, 28, 135, 0.55));
+}
+.ctrl-rush:hover,
+.ctrl-rush.is-active {
+    border-color: #f87171;
+    box-shadow: 0 0 22px rgba(239, 68, 68, 0.55);
+}
+
+.ctrl-qa {
+    border-color: rgba(34, 197, 94, 0.55);
+    background: linear-gradient(135deg, rgba(20, 83, 45, 0.55), rgba(30, 41, 59, 0.95));
+}
+.ctrl-qa:hover {
+    border-color: #4ade80;
+    box-shadow: 0 0 18px rgba(34, 197, 94, 0.4);
+}
+
+.ctrl-sound.sound-on {
+    border-color: var(--sq-cyan);
+    background: rgba(14, 116, 144, 0.45);
+    box-shadow: 0 0 15px rgba(56, 189, 248, 0.35);
+}
+
+/* --------------------------------------------------------------------------
+   Головна сітка: Арена + Бічна панель
+   -------------------------------------------------------------------------- */
+.squad-workspace {
+    position: relative;
+    z-index: 5;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 370px;
+    gap: 18px;
+    padding: 18px 22px 26px;
+    min-height: calc(100vh - 128px);
+}
+
+.workshop-arena-wrap {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+}
+
+.workshop-arena {
+    position: relative;
+    width: 100%;
+    min-height: 670px;
+    border-radius: 22px;
+    background:
+        radial-gradient(circle at 50% 50%, rgba(56, 189, 248, 0.09) 0%, rgba(15, 23, 42, 0.72) 55%, rgba(9, 13, 25, 0.95) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.25);
+    box-shadow: inset 0 0 60px rgba(2, 6, 23, 0.85), 0 14px 40px rgba(0, 0, 0, 0.45);
+    overflow: visible;
+}
+
+.workshop-arena.rush-mode {
+    border-color: rgba(245, 158, 11, 0.75);
+    box-shadow: inset 0 0 80px rgba(245, 158, 11, 0.16), 0 0 32px rgba(239, 68, 68, 0.35);
+}
+
+/* SVG кабелі між столами */
+.arena-cables-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+}
+
+.cable-base-line {
+    fill: none;
+    stroke: rgba(71, 85, 105, 0.48);
+    stroke-width: 2.2;
+    stroke-dasharray: 6 6;
+    transition: stroke 0.25s ease, stroke-width 0.25s ease;
+}
+
+.cable-base-line.cable-active {
+    stroke: #38bdf8;
+    stroke-width: 3.4;
+    stroke-dasharray: none;
+    filter: url(#neonGlow);
+}
+
+.cable-packet-dot {
+    filter: url(#neonGlow);
+}
+
+/* --------------------------------------------------------------------------
+   Центральний Пульт Головного Координатора («Виконроб»)
+   -------------------------------------------------------------------------- */
+.coordinator-hub {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 226px;
+    padding: 16px 14px 14px;
+    border-radius: 50%;
+    aspect-ratio: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 35%, #1e293b 0%, #0f172a 72%, #090d16 100%);
+    border: 2px solid rgba(245, 158, 11, 0.65);
+    box-shadow: 0 0 34px rgba(245, 158, 11, 0.22), inset 0 0 24px rgba(56, 189, 248, 0.14);
+    z-index: 4;
+    cursor: pointer;
+    transition: transform 0.22s ease, box-shadow 0.22s ease, border-color 0.22s ease;
+}
+
+.coordinator-hub:hover {
+    border-color: #fbbf24;
+    box-shadow: 0 0 42px rgba(245, 158, 11, 0.38);
+}
+
+.coordinator-hub.is-talking,
+.coordinator-hub.is-receiving {
+    border-color: #38bdf8;
+    box-shadow: 0 0 48px rgba(56, 189, 248, 0.55), 0 0 20px rgba(245, 158, 11, 0.45);
+}
+
+/* Миготливий радар навколо пульта Виконроба */
+.coord-radar-ring {
+    position: absolute;
+    inset: 8px;
+    border-radius: 50%;
+    border: 1px dashed rgba(56, 189, 248, 0.32);
+    overflow: hidden;
+    pointer-events: none;
+}
+
+.coord-radar-sweep {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, rgba(56, 189, 248, 0.26) 0deg, transparent 68deg, transparent 360deg);
+    animation: radarSpin 4.5s linear infinite;
+}
+
+@keyframes radarSpin {
+    to { transform: rotate(360deg); }
+}
+
+.coord-avatar-row {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+
+/* Рація */
+.walkie-talkie {
+    width: 24px;
+    height: 36px;
+    background: #334155;
+    border: 1.5px solid #94a3b8;
+    border-radius: 5px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 5px;
+}
+
+.wt-antenna {
+    position: absolute;
+    top: -11px;
+    left: 5px;
+    width: 3px;
+    height: 11px;
+    background: #cbd5e1;
+    border-radius: 2px;
+}
+
+.wt-led {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #22c55e;
+    box-shadow: 0 0 8px #22c55e;
+    animation: wtBlink 1.2s infinite alternate;
+}
+
+.coordinator-hub.is-talking .wt-led {
+    background: #ef4444;
+    box-shadow: 0 0 12px #ef4444;
+    animation-duration: 0.25s;
+}
+
+@keyframes wtBlink {
+    from { opacity: 0.35; }
+    to { opacity: 1; }
+}
+
+.wt-grille {
+    margin-top: 6px;
+    width: 14px;
+    height: 12px;
+    background: repeating-linear-gradient(
+        to bottom,
+        #0f172a 0px,
+        #0f172a 2px,
+        #64748b 2px,
+        #64748b 4px
+    );
+    border-radius: 2px;
+}
+
+/* Каска Виконроба */
+.hard-hat {
+    font-size: 0.82rem;
+    background: linear-gradient(180deg, #fbbf24, #d97706);
+    color: #0f172a;
+    font-weight: 800;
+    padding: 1px 10px;
+    border-radius: 12px 12px 3px 3px;
+    margin-bottom: -3px;
+    z-index: 3;
+    box-shadow: 0 2px 8px rgba(245, 158, 11, 0.45);
+}
+
+/* Кухоль гарячої кави з парою */
+.coffee-mug-wrap {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.coffee-mug {
+    font-size: 1.45rem;
+    line-height: 1;
+    transform-origin: bottom center;
+}
+
+.coffee-mug-wrap.mug-slam .coffee-mug {
+    animation: mugSlamAnim 0.42s ease-in-out 2;
+}
+
+@keyframes mugSlamAnim {
+    0%, 100% { transform: translateY(0) rotate(0deg); }
+    40% { transform: translateY(-9px) rotate(-12deg); }
+    75% { transform: translateY(3px) rotate(6deg); }
+}
+
+.steam-lines {
+    display: flex;
+    gap: 3px;
+    height: 14px;
+    margin-bottom: -2px;
+}
+
+.steam-lines span {
+    width: 2px;
+    height: 11px;
+    border-radius: 999px;
+    background: rgba(226, 232, 240, 0.65);
+    animation: steamRise 1.9s infinite ease-in-out;
+}
+
+.steam-lines span:nth-child(2) { animation-delay: 0.5s; }
+.steam-lines span:nth-child(3) { animation-delay: 1.0s; }
+
+@keyframes steamRise {
+    0% { transform: translateY(3px) scaleX(1); opacity: 0.15; }
+    50% { transform: translateY(-3px) scaleX(1.3); opacity: 0.75; }
+    100% { transform: translateY(-9px) scaleX(0.9); opacity: 0; }
+}
+
+.coord-title {
+    position: relative;
+    z-index: 2;
+    font-size: 0.96rem;
+    font-weight: 800;
+    letter-spacing: 1px;
+    color: #fbbf24;
+}
+
+.coord-role {
+    position: relative;
+    z-index: 2;
+    font-size: 0.72rem;
+    color: #cbd5e1;
+    margin-top: 1px;
+}
+
+.coord-status-chip {
+    position: relative;
+    z-index: 2;
+    margin-top: 6px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    font-weight: 700;
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    color: #7dd3fc;
+}
+
+/* --------------------------------------------------------------------------
+   6 Верстаків субботів навколо пульта
+   -------------------------------------------------------------------------- */
+.workbench-card {
+    position: absolute;
+    width: 238px;
+    padding: 12px 13px;
+    border-radius: 16px;
+    background: var(--sq-bg-desk);
+    border: 1.5px solid rgba(100, 116, 139, 0.42);
+    box-shadow: 0 10px 26px rgba(2, 6, 23, 0.65);
+    z-index: 3;
+    cursor: pointer;
+    transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.workbench-card:hover {
+    border-color: rgba(56, 189, 248, 0.75);
+    box-shadow: 0 12px 30px rgba(56, 189, 248, 0.22);
+}
+
+/* Розташування по гексагону навколо Виконроба */
+.pos-top-left  { top: 24px; left: 10%; }
+.pos-top-right { top: 24px; right: 10%; }
+.pos-mid-right { top: 50%; right: 20px; transform: translateY(-50%); }
+.pos-bot-right { bottom: 24px; right: 10%; }
+.pos-bot-left  { bottom: 24px; left: 10%; }
+.pos-mid-left  { top: 50%; left: 20px; transform: translateY(-50%); }
+
+/* Підсвічування при розмові / прийомі пакету */
+.workbench-card.is-talking {
+    border-color: #fbbf24;
+    box-shadow: 0 0 30px rgba(245, 158, 11, 0.55);
+    z-index: 7;
+}
+
+.workbench-card.is-receiving {
+    border-color: #38bdf8;
+    box-shadow: 0 0 28px rgba(56, 189, 248, 0.55);
+    z-index: 6;
+}
+
+.workbench-card.bot-bounce .robot-character,
+.coordinator-hub.bot-bounce .coord-robot {
+    animation: botJump 0.48s cubic-bezier(0.34, 1.56, 0.64, 1) 2;
+}
+
+@keyframes botJump {
+    0%, 100% { transform: translateY(0) scale(1); }
+    45% { transform: translateY(-10px) scale(1.07); }
+}
+
+.workbench-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+
+.bot-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: #e2e8f0;
+}
+
+.bot-status-pill {
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.66rem;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+}
+
+.bot-status-pill.idle {
+    background: rgba(51, 65, 85, 0.85);
+    color: #cbd5e1;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.bot-status-pill.working {
+    background: rgba(245, 158, 11, 0.22);
+    color: #fde68a;
+    border: 1px solid rgba(245, 158, 11, 0.75);
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.4);
+    animation: workPulse 1s infinite alternate;
+}
+
+@keyframes workPulse {
+    from { opacity: 0.8; }
+    to { opacity: 1; transform: scale(1.04); }
+}
+
+/* Сцена з роботом на верстаку */
+.workbench-stage {
+    position: relative;
+    height: 76px;
+    border-radius: 11px;
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.7));
+    border: 1px solid rgba(71, 85, 105, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    margin-bottom: 8px;
+}
+
+.gear-bg {
+    position: absolute;
+    right: 10px;
+    top: 8px;
+    font-size: 1.35rem;
+    opacity: 0.25;
+    transition: opacity 0.3s ease;
+}
+
+.workbench-card.state-working .gear-bg {
+    opacity: 0.85;
+    animation: spinGear 2.2s linear infinite;
+}
+
+@keyframes spinGear {
+    to { transform: rotate(360deg); }
+}
+
+/* Персонаж-робот */
+.robot-character {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+
+.robot-antenna {
+    width: 3px;
+    height: 8px;
+    background: #94a3b8;
+    position: relative;
+}
+
+.robot-antenna::before {
+    content: "";
+    position: absolute;
+    top: -5px;
+    left: -2.5px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--bot-accent, #38bdf8);
+    box-shadow: 0 0 8px var(--bot-accent, #38bdf8);
+}
+
+.robot-head {
+    width: 42px;
+    height: 28px;
+    border-radius: 9px;
+    background: #1e293b;
+    border: 2px solid var(--bot-accent, #38bdf8);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    position: relative;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.18);
+}
+
+.robot-eye {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--bot-accent, #38bdf8);
+    box-shadow: 0 0 6px var(--bot-accent, #38bdf8);
+    animation: robotBlink 4.2s infinite;
+}
+
+.workbench-card:nth-of-type(2n) .robot-eye {
+    animation-delay: 1.4s;
+}
+.workbench-card:nth-of-type(3n) .robot-eye {
+    animation-delay: 2.5s;
+}
+
+@keyframes robotBlink {
+    0%, 92%, 100% { transform: scaleY(1); }
+    95% { transform: scaleY(0.12); }
+}
+
+.robot-mouth {
+    position: absolute;
+    bottom: 4px;
+    width: 12px;
+    height: 3px;
+    border-radius: 2px;
+    background: #fbbf24;
+}
+
+.coordinator-hub.is-talking .robot-mouth {
+    animation: mouthTalk 0.22s infinite alternate;
+}
+
+@keyframes mouthTalk {
+    from { height: 2px; width: 10px; }
+    to { height: 6px; width: 14px; }
+}
+
+.robot-body {
+    width: 48px;
+    height: 26px;
+    margin-top: 2px;
+    border-radius: 7px 7px 10px 10px;
+    background: #334155;
+    border: 1.5px solid rgba(148, 163, 184, 0.55);
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.chest-led {
+    width: 12px;
+    height: 5px;
+    border-radius: 3px;
+    background: var(--bot-accent, #38bdf8);
+    opacity: 0.75;
+}
+
+/* Інструменти в руках робота: WORKING vs IDLE */
+.bot-tool {
+    position: absolute;
+    right: -20px;
+    top: -2px;
+    font-size: 1.08rem;
+    transform-origin: bottom left;
+}
+
+.work-tool {
+    display: none;
+}
+
+.idle-tool {
+    display: inline-block;
+    animation: idleSip 2.8s infinite ease-in-out;
+}
+
+.workbench-card.state-working .work-tool {
+    display: inline-block;
+    animation: workWeld 0.45s infinite alternate ease-in-out;
+}
+
+.workbench-card.state-working .idle-tool {
+    display: none;
+}
+
+@keyframes idleSip {
+    0%, 100% { transform: rotate(0deg) translateY(0); }
+    50% { transform: rotate(-16deg) translateY(-3px); }
+}
+
+@keyframes workWeld {
+    0% { transform: rotate(-12deg) scale(1); }
+    100% { transform: rotate(18deg) scale(1.15); }
+}
+
+/* Теми кольорів роботів */
+.theme-cyan   { --bot-accent: #38bdf8; }
+.theme-amber  { --bot-accent: #f59e0b; }
+.theme-purple { --bot-accent: #c084fc; }
+.theme-pink   { --bot-accent: #f472b6; }
+.theme-blue   { --bot-accent: #60a5fa; }
+.theme-green  { --bot-accent: #4ade80; }
+
+/* Іскри зварювання при WORKING */
+.sparks-emitter {
+    position: absolute;
+    top: 38px;
+    left: 50%;
+    width: 1px;
+    height: 1px;
+    pointer-events: none;
+    display: none;
+    z-index: 5;
+}
+
+.workbench-card.state-working .sparks-emitter {
+    display: block;
+}
+
+.sparks-emitter span {
+    position: absolute;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #fde047;
+    box-shadow: 0 0 8px #f59e0b;
+    animation: sparkFly 0.85s infinite ease-out;
+}
+
+.sparks-emitter span:nth-child(1) { --dx: -28px; --dy: -24px; animation-delay: 0s; }
+.sparks-emitter span:nth-child(2) { --dx: 30px;  --dy: -20px; animation-delay: 0.2s; }
+.sparks-emitter span:nth-child(3) { --dx: -20px; --dy: 18px;  animation-delay: 0.4s; }
+.sparks-emitter span:nth-child(4) { --dx: 26px;  --dy: 14px;  animation-delay: 0.6s; }
+
+@keyframes sparkFly {
+    0% { transform: translate(0, 0) scale(1); opacity: 1; }
+    100% { transform: translate(var(--dx), var(--dy)) scale(0.2); opacity: 0; }
+}
+
+.bot-nickname {
+    margin: 0 0 4px;
+    font-size: 0.86rem;
+    font-weight: 700;
+    color: #f8fafc;
+    line-height: 1.25;
+}
+
+.bot-task-preview {
+    margin: 0;
+    font-size: 0.73rem;
+    color: #94a3b8;
+    line-height: 1.32;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+/* --------------------------------------------------------------------------
+   Коміксні хмаринки діалогів (Speech Bubbles) над головами роботів
+   -------------------------------------------------------------------------- */
+.speech-slot {
+    position: absolute;
+    left: 50%;
+    bottom: calc(100% + 10px);
+    transform: translateX(-50%);
+    width: 245px;
+    pointer-events: none;
+    z-index: 20;
+}
+
+/* Для верхніх верстаків показуємо хмаринку трохи нижче верхнього краю, щоб не обрізалась шапкою */
+.pos-top-left .speech-slot,
+.pos-top-right .speech-slot {
+    bottom: auto;
+    top: calc(100% + 10px);
+}
+
+.speech-bubble {
+    position: relative;
+    background: #fefce8;
+    color: #0f172a;
+    border: 2.5px solid #0f172a;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 2px #fbbf24;
+    border-radius: 14px;
+    padding: 9px 11px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1.35;
+    animation: bubblePopIn 0.26s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.speech-bubble.is-live-event {
+    background: #ecfeff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55), 0 0 0 2px #06b6d4;
+}
+
+.speech-bubble::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -9px;
+    transform: translateX(-50%) rotate(45deg);
+    width: 14px;
+    height: 14px;
+    background: inherit;
+    border-right: 2.5px solid #0f172a;
+    border-bottom: 2.5px solid #0f172a;
+}
+
+.pos-top-left .speech-bubble::after,
+.pos-top-right .speech-bubble::after {
+    bottom: auto;
+    top: -9px;
+    border-right: none;
+    border-bottom: none;
+    border-left: 2.5px solid #0f172a;
+    border-top: 2.5px solid #0f172a;
+}
+
+.bubble-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.66rem;
+    font-weight: 800;
+    color: #475569;
+    margin-bottom: 3px;
+    text-transform: uppercase;
+}
+
+.bubble-live-tag {
+    background: #dc2626;
+    color: #ffffff;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 0.62rem;
+}
+
+@keyframes bubblePopIn {
+    from { opacity: 0; transform: scale(0.72) translateY(8px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+/* --------------------------------------------------------------------------
+   Великий зелений штамп ВТК ПРОЙДЕНО!
+   -------------------------------------------------------------------------- */
+.vtk-stamp-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    opacity: 0;
+    z-index: 30;
+    transition: opacity 0.25s ease;
+}
+
+.vtk-stamp-overlay.visible {
+    opacity: 1;
+}
+
+.vtk-stamp-box {
+    padding: 18px 32px;
+    border: 5px double #22c55e;
+    border-radius: 16px;
+    background: rgba(6, 38, 22, 0.92);
+    color: #4ade80;
+    text-align: center;
+    transform: rotate(-8deg) scale(0.5);
+    box-shadow: 0 0 50px rgba(34, 197, 94, 0.65);
+}
+
+.vtk-stamp-overlay.visible .vtk-stamp-box {
+    animation: stampSlam 0.42s cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
+}
+
+@keyframes stampSlam {
+    0% { transform: rotate(-16deg) scale(2.1); opacity: 0; }
+    70% { transform: rotate(-7deg) scale(0.95); opacity: 1; }
+    100% { transform: rotate(-8deg) scale(1); opacity: 1; }
+}
+
+.vtk-stamp-top {
+    font-size: 0.74rem;
+    font-weight: 800;
+    letter-spacing: 2px;
+}
+
+.vtk-stamp-main {
+    font-size: 2rem;
+    font-weight: 900;
+    letter-spacing: 2px;
+    margin: 4px 0;
+    text-shadow: 0 0 18px rgba(74, 222, 128, 0.7);
+}
+
+.vtk-stamp-sub {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #bbf7d0;
+}
+
+/* --------------------------------------------------------------------------
+   Права панель: Ефір рації + Контракти
+   -------------------------------------------------------------------------- */
+.squad-sidepanel {
+    display: flex;
+    flex-direction: column;
+    background: var(--sq-bg-panel);
+    border: 1px solid rgba(56, 189, 248, 0.24);
+    border-radius: 18px;
+    overflow: hidden;
+    max-height: calc(100vh - 148px);
+    min-height: 620px;
+}
+
+.sidepanel-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    background: rgba(15, 23, 42, 0.95);
+    border-bottom: 1px solid rgba(51, 65, 85, 0.8);
+}
+
+.side-tab {
+    padding: 12px 10px;
+    border: none;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 0.84rem;
+    font-weight: 700;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    transition: all 0.18s ease;
+}
+
+.side-tab.active {
+    color: #f8fafc;
+    border-bottom-color: var(--sq-cyan);
+    background: rgba(56, 189, 248, 0.08);
+}
+
+.tab-count {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.2);
+    color: #7dd3fc;
+    font-size: 0.72rem;
+}
+
+.sidepanel-pane {
+    display: none;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+}
+
+.sidepanel-pane.active {
+    display: flex;
+}
+
+.pane-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 14px;
+    border-bottom: 1px solid rgba(51, 65, 85, 0.55);
+    font-size: 0.75rem;
+    color: #94a3b8;
+}
+
+.mini-clear-btn {
+    padding: 3px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(30, 41, 59, 0.8);
+    color: #cbd5e1;
+    font-size: 0.72rem;
+    cursor: pointer;
+}
+
+.mini-clear-btn:hover {
+    border-color: var(--sq-cyan);
+    color: #ffffff;
+}
+
+.live-badge-mini {
+    font-size: 0.68rem;
+    font-weight: 800;
+    color: #fca5a5;
+}
+
+.radio-feed-list,
+.contracts-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.radio-item {
+    padding: 9px 11px;
+    border-radius: 11px;
+    background: rgba(30, 41, 59, 0.78);
+    border-left: 3px solid var(--sq-cyan);
+    font-size: 0.8rem;
+    line-height: 1.38;
+    animation: fadeSlideIn 0.22s ease;
+}
+
+.radio-item.is-live {
+    border-left-color: #ef4444;
+    background: rgba(69, 10, 10, 0.32);
+}
+
+.radio-item-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 4px;
+    font-size: 0.71rem;
+    color: #94a3b8;
+}
+
+.radio-route {
+    font-weight: 700;
+    color: #e2e8f0;
+}
+
+.radio-live-pill {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: rgba(239, 68, 68, 0.25);
+    border: 1px solid rgba(239, 68, 68, 0.6);
+    color: #fecaca;
+    font-size: 0.64rem;
+    font-weight: 800;
+}
+
+.radio-text {
+    color: #f1f5f9;
+    user-select: text;
+}
+
+.contract-card {
+    padding: 11px 12px;
+    border-radius: 12px;
+    background: rgba(30, 41, 59, 0.82);
+    border: 1px solid rgba(71, 85, 105, 0.55);
+}
+
+.contract-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 0.7rem;
+    color: #7dd3fc;
+    margin-bottom: 4px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.contract-topic {
+    font-size: 0.83rem;
+    font-weight: 700;
+    color: #fbbf24;
+    margin-bottom: 6px;
+}
+
+.contract-details {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 0.76rem;
+    color: #cbd5e1;
+    line-height: 1.4;
+}
+
+.contract-details li {
+    margin-bottom: 3px;
+}
+
+.empty-note {
+    text-align: center;
+    padding: 24px 12px;
+    color: #94a3b8;
+    font-size: 0.82rem;
+}
+
+@keyframes fadeSlideIn {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+/* --------------------------------------------------------------------------
+   Модалка деталей верстака суббота
+   -------------------------------------------------------------------------- */
+.bot-modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(2, 6, 23, 0.76);
+    backdrop-filter: blur(6px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 18px;
+    z-index: 60;
+}
+
+.bot-modal-backdrop[hidden] {
+    display: none !important;
+}
+
+.bot-modal-card {
+    width: 100%;
+    max-width: 520px;
+    border-radius: 18px;
+    background: #0f172a;
+    border: 1.5px solid rgba(56, 189, 248, 0.45);
+    box-shadow: 0 20px 60px rgba(0, 0, 0, 0.75);
+    overflow: hidden;
+}
+
+.bot-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    background: rgba(30, 41, 59, 0.85);
+    border-bottom: 1px solid rgba(51, 65, 85, 0.8);
+}
+
+.bot-modal-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.bot-modal-emoji {
+    font-size: 2rem;
+}
+
+.bot-modal-title-wrap h3 {
+    margin: 0;
+    font-size: 1.08rem;
+    color: #f8fafc;
+}
+
+.bot-modal-sub {
+    font-size: 0.78rem;
+    color: #94a3b8;
+}
+
+.bot-modal-close {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid rgba(148, 163, 184, 0.3);
+    background: rgba(15, 23, 42, 0.8);
+    color: #cbd5e1;
+    cursor: pointer;
+    font-size: 1rem;
+}
+
+.bot-modal-body {
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.modal-kv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: 0.84rem;
+}
+
+.modal-k {
+    font-size: 0.76rem;
+    font-weight: 700;
+    color: #94a3b8;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+}
+
+.modal-v {
+    color: #e2e8f0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.82rem;
+}
+
+.modal-block {
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: rgba(30, 41, 59, 0.65);
+    border: 1px solid rgba(51, 65, 85, 0.7);
+}
+
+.modal-text {
+    margin: 5px 0 0;
+    font-size: 0.84rem;
+    color: #f1f5f9;
+    line-height: 1.45;
+    user-select: text;
+}
+
+.modal-code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    color: #86efac;
+}
+
+.bot-modal-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 13px 20px;
+    background: rgba(15, 23, 42, 0.95);
+    border-top: 1px solid rgba(51, 65, 85, 0.8);
+}
+
+/* --------------------------------------------------------------------------
+   Адаптивність для планшетів та мобільних екранів
+   -------------------------------------------------------------------------- */
+@media (max-width: 1220px) {
+    .squad-workspace {
+        grid-template-columns: 1fr;
+    }
+
+    .squad-sidepanel {
+        max-height: 460px;
+        min-height: 360px;
+    }
+}
+
+@media (max-width: 900px) {
+    .workshop-arena {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+        gap: 14px;
+        padding: 18px;
+        min-height: auto;
+    }
+
+    .arena-cables-svg {
+        display: none;
+    }
+
+    .coordinator-hub,
+    .workbench-card {
+        position: relative;
+        inset: auto !important;
+        transform: none !important;
+        width: 100%;
+    }
+
+    .coordinator-hub {
+        grid-column: 1 / -1;
+        width: 220px;
+        margin: 0 auto 8px;
+    }
+
+    .speech-slot,
+    .pos-top-left .speech-slot,
+    .pos-top-right .speech-slot {
+        top: auto;
+        bottom: calc(100% + 6px);
+    }
+}

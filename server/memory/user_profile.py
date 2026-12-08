@@ -1,12 +1,10 @@
-"""Менеджер довготривалого профілю користувача та веломайстерні Юрія."""
+"""Менеджер довготривалого профілю користувача та веломайстерні."""
 import json
 import logging
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-
-from server.config import config
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -16,8 +14,8 @@ class UserProfileManager:
 
     @property
     def storage_path(self) -> Path:
-        if getattr(self, "_custom_storage_path", None):
-            return self._custom_storage_path
+        if getattr(self, "_custom_storage_path", None) is not None:
+            return self._custom_storage_path  # type: ignore[return-value]
         from server.utils.paths import get_memory_dir
         return get_memory_dir() / "user_profile.json"
 
@@ -25,11 +23,8 @@ class UserProfileManager:
     def storage_path(self, val):
         self._custom_storage_path = Path(val) if val else None
 
-    def __init__(self, storage_path: Path | None = None):
+    def __init__(self, storage_path: Path | str | None = None):
         self._custom_storage_path = Path(storage_path) if storage_path is not None else None
-
-        if not self.storage_path.exists():
-            self._init_default_profile()
 
     def _init_default_profile(self):
         default_data = {
@@ -147,6 +142,9 @@ class UserProfileManager:
     def get_summary_prompt(self) -> str:
         """Генерує стислий структурований опис профілю майстерні для системного промпту."""
         prof = self.load_profile()
+        owner = prof.get("owner", {}) if isinstance(prof.get("owner"), dict) else {}
+        owner_name = str(owner.get("name") or "Власник").strip()
+        owner_role = str(owner.get("role") or "майстер з обслуговування велосипедів").strip()
         workshop = prof.get("workshop", {})
         spec = workshop.get("specialization", "Обслуговування велосипедів")
         tools = workshop.get("tools", [])
@@ -155,9 +153,9 @@ class UserProfileManager:
 
         lines = [
             "### ПРОФІЛЬ ВЕЛОМАЙСТЕРНІ ТА ВЛАСНИКА (Workshop Memory):",
-            "- Власник: Юрій. Роль: майстер з обслуговування велосипедів.",
+            f"- Власник: {owner_name}. Роль: {owner_role}.",
             f"- Спеціалізація: {spec}.",
-            "- Важливе правило: Юрій категорично НЕ ремонтує і НЕ обслуговує автомобілі.",
+            f"- Важливе правило: {owner_name} категорично НЕ ремонтує і НЕ обслуговує автомобілі.",
         ]
         if tools:
             sample_tools = ", ".join(tools[:6])

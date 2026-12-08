@@ -51,12 +51,20 @@ def get_local_ip(target_ip=None):
 
 class ProjectorController:
 
-    def __init__(self, ip=None, port=None):
+    def __init__(self, ip=None, port=None, mac=None):
         cfg = config.get("projector", {}) if isinstance(config, dict) else {}
-        self.ip = ip or cfg.get("ip", "192.168.100.191")
+        dev_proj_cfg: dict = {}
+        try:
+            from server.devices_config import get_devices_config
+            dev_proj_cfg = get_devices_config().get("projector", {}) or {}
+        except Exception:
+            dev_proj_cfg = {}
+
+        self.ip = ip or cfg.get("ip") or dev_proj_cfg.get("ip", "192.168.100.191")
         self.port = port or cfg.get("airplay_port", cfg.get("port", 32017))
         self.dlna_port = cfg.get("dlna_port", 36887)
-        self.dlna_uuid = cfg.get("dlna_uuid", "86257d31-b925-3e7f-9a41-b9ac6b4e0d1a")
+        self.dlna_uuid = cfg.get("dlna_uuid") or dev_proj_cfg.get("dlna_uuid", "86257d31-b925-3e7f-9a41-b9ac6b4e0d1a")
+        self.mac = (mac or cfg.get("mac") or dev_proj_cfg.get("mac") or "").lower().strip()
         self.ip6 = None
         self.rest_port = cfg.get("rest_port", 8899)
         self._dlna_base_url = None
@@ -91,12 +99,22 @@ class ProjectorController:
         return False
 
     def discover_ipv6_projector(self):
-        """Find projector IPv6 link-local address from neighbor table."""
+        """Find projector IPv6 link-local address from neighbor table using configured MAC."""
+        target_mac = (getattr(self, "mac", "") or "").lower().strip()
+        if not target_mac:
+            try:
+                from server.devices_config import get_devices_config
+                target_mac = (get_devices_config().get("projector", {}).get("mac") or "").lower().strip()
+            except Exception:
+                target_mac = ""
+        if not target_mac:
+            return None
+
         import subprocess
         try:
             res = subprocess.run(['ip', '-6', 'neigh'], capture_output=True, text=True, timeout=1.5)
             for line in res.stdout.splitlines():
-                if '88:91:49:a1:6e:ca' in line.lower():
+                if target_mac in line.lower():
                     parts = line.split()
                     if len(parts) >= 3 and 'dev' in parts:
                         ip6 = parts[0]
@@ -123,7 +141,7 @@ class ProjectorController:
         except Exception:
             pass
         s.settimeout(timeout)
-        candidates = []
+        candidates: list[tuple[str, str]] = []
         try:
             s.sendto(msg.encode(), ('239.255.255.250', 1900))
             t_end = time.time() + timeout

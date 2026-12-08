@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import random
+import re
 import subprocess
 import threading
 import time
@@ -16,14 +17,82 @@ logger = logging.getLogger(__name__)
 
 RUSSIAN_CHARS = set("ёъыэЁЪЫЭ")
 
+RUSSIAN_SUBSTRINGS = (
+    "російськ",
+    "русск",
+    "по-русски",
+    "російською",
+    "російські",
+    "росія",
+    "московськ",
+    "радио",
+    "russkiy",
+    "russkaya",
+    "russkoe",
+    "russkikh",
+    "rus radio",
+)
+
+RUSSIAN_PHRASES = (
+    "сектор газа",
+    "руки вверх",
+    "король и шут",
+    "агата кристи",
+    "машина времени",
+    "би-2",
+    "европа плюс",
+    "наше радио",
+    "дорожное радио",
+    "русское радио",
+    "авторадио",
+    "вести фм",
+    "юмор фм",
+    "радио маяк",
+    "радио дача",
+    "радио шансон",
+    "макс корж",
+    "виктор цой",
+    "владимир высоцкий",
+    "григорий лепс",
+    "михаил круг",
+)
+
+RUSSIAN_MARKER_WORDS = {
+    "радио", "свет", "пожалуйста", "открой", "закрой",
+    "песня", "песню", "песни", "песен", "музыка", "музыку", "музыки",
+    "русский", "русская", "русское", "русские", "русскую", "русского", "русских",
+    "вруби", "выключи", "привет", "спасибо", "дверь", "окно", "температуры", "комната",
+    "здравствуйте", "извините", "хорошо", "конечно", "сегодня", "вчера",
+    "сейчас", "здесь", "очень", "громче", "тише", "следующая", "следующий",
+    "предыдущая", "предыдущий", "останови", "хватит", "тебя", "меня", "мне",
+    "какая", "какой", "какое", "какие", "сколько", "времени", "поставь",
+    "жизнь", "утро", "вечер", "звезда", "солнце", "дождь", "снег", "ветер", "огонь",
+    "сердце", "счастье", "любовь", "война", "россия", "россии", "россию", "россией",
+    "москва", "москвы", "москве", "питер", "страна", "человек",
+    "девушка", "парень", "работа", "время", "место", "улица",
+    "красный", "синий", "зеленый", "желтый", "черный", "большой",
+    "новый", "первый", "второй", "третий", "пять", "шесть", "семь", "восемь", "девять",
+    "кино", "шансон", "лепс", "баста", "тимати", "моргенштерн", "инстасамка",
+    "любе", "газманов", "киркоров", "пугачева", "аллегрова", "земфира", "сплин",
+    "ддт", "наутилус", "чайф", "ария", "аквариум", "ленинград", "шнуров",
+    "мияги", "скриптонит", "оксимирон", "кизару", "фараон", "высоцкий", "цой",
+    "киш", "russian",
+}
+
+
 def is_russian_content(text: str) -> bool:
-    """Check if title contains Russian-specific characters or taboo keywords."""
+    """Check if text contains Russian-specific characters, taboo words, or Russian media phrases."""
     if not text:
         return False
-    lower = text.lower()
     if any(ch in RUSSIAN_CHARS for ch in text):
         return True
-    return any(w in lower for w in ("російськ", "русск", "по-русски", "російською"))
+    lower = text.lower()
+    if any(sub in lower for sub in RUSSIAN_SUBSTRINGS):
+        return True
+    if any(phrase in lower for phrase in RUSSIAN_PHRASES):
+        return True
+    tokens = set(re.findall(r"\b\w+\b", lower))
+    return bool(tokens & RUSSIAN_MARKER_WORDS)
 
 
 class YTMusicService:
@@ -31,7 +100,7 @@ class YTMusicService:
 
     @property
     def devices_dir(self) -> Path:
-        if getattr(self, "_custom_devices_dir", None):
+        if self._custom_devices_dir is not None:
             return self._custom_devices_dir
         from server.utils.paths import get_devices_dir
         return get_devices_dir()
@@ -299,7 +368,8 @@ class YTMusicService:
                 if track_id and t.get("id") == track_id:
                     found_idx = idx
                     break
-                if track_title and t.get("title") and t.get("title").lower() == track_title.lower():
+                t_title_val = t.get("title")
+                if track_title and isinstance(t_title_val, str) and t_title_val.lower() == track_title.lower():
                     found_idx = idx
                     break
             if found_idx != -1:

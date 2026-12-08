@@ -2,9 +2,7 @@
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional
-
-from server.config import config
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -12,24 +10,35 @@ logger = logging.getLogger(__name__)
 class BikeKnowledgeBase:
     """Забезпечує швидкий пошук технічних регламентів, моментів затяжки, допусків рідин та налаштувань підвіски."""
 
-    def __init__(self, kb_dir: Path | None = None):
-        if kb_dir is not None:
-            self.kb_dir = Path(kb_dir)
-        else:
-            mem_path = config.get("memory", {}).get("path", "./memory")
-            self.kb_dir = Path(mem_path) / "knowledge_base"
+    _loaded_dir: Path | None = None
 
+    @property
+    def kb_dir(self) -> Path:
+        if getattr(self, "_custom_kb_dir", None) is not None:
+            return self._custom_kb_dir  # type: ignore[return-value]
+        from server.utils.paths import get_memory_dir
+        return get_memory_dir() / "knowledge_base"
+
+    @kb_dir.setter
+    def kb_dir(self, val: Path | str | None) -> None:
+        self._custom_kb_dir = Path(val) if val is not None else None
+        self._loaded_dir = None
+
+    def __init__(self, kb_dir: Path | str | None = None):
+        self._custom_kb_dir = Path(kb_dir) if kb_dir is not None else None
+        self._loaded_dir = None
         self._cache: dict[str, Any] = {}
-        self._load_all()
 
     def _load_all(self):
         """Завантажує всі файли бази знань у кеш."""
         self._cache.clear()
-        if not self.kb_dir.exists():
-            logger.debug(f"Директорія бази знань не знайдена: {self.kb_dir}")
+        target_dir = self.kb_dir
+        self._loaded_dir = target_dir
+        if not target_dir.exists():
+            logger.debug(f"Директорія бази знань не знайдена: {target_dir}")
             return
 
-        for p in self.kb_dir.glob("*.json"):
+        for p in target_dir.glob("*.json"):
             try:
                 content = json.loads(p.read_text(encoding="utf-8"))
                 cat = content.get("category", p.stem)
@@ -37,22 +46,23 @@ class BikeKnowledgeBase:
             except Exception as e:
                 logger.warning(f"Не вдалося прочитати файл бази знань {p.name}: {e}")
 
+    def _ensure_loaded(self):
+        if not self._cache or self._loaded_dir != self.kb_dir:
+            self._load_all()
+
     def list_categories(self) -> list[str]:
         """Повертає перелік доступних категорій бази знань."""
-        if not self._cache:
-            self._load_all()
+        self._ensure_loaded()
         return list(self._cache.keys())
 
     def get_category(self, category: str) -> dict[str, Any] | None:
         """Отримує повний розділ бази знань."""
-        if not self._cache:
-            self._load_all()
+        self._ensure_loaded()
         return self._cache.get(category.lower())
 
     def search(self, query: str, category: str | None = None) -> list[dict[str, Any]]:
         """Пошук у базі знань за ключовими словами."""
-        if not self._cache:
-            self._load_all()
+        self._ensure_loaded()
 
         query_clean = query.lower().strip()
         tokens = [t for t in query_clean.split() if len(t) > 2]

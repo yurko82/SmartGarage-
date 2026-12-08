@@ -43,15 +43,57 @@ PYTHONPATH=. \
 $PYTEST -q tests/
 echo "  -> Усі тести пройдено успішно."
 
-echo "[3/5] Перевірка відсутності витоку реальних MAC/секретів у git..."
-FORBIDDEN_MACS="41:42:62:69:51:9B|F8:5C:7E:EE:7D:CC|A4:C1:38:EC:EC:6C|A4:C1:38:CC:CA:49|B8:7E:39:88:22:9B|A0:62:56:5C:9B:FC"
-LEAK_COUNT=$(git grep -iE "$FORBIDDEN_MACS" -- ':!scripts/smoke.sh' ':!.github/workflows/*' | wc -l || true)
-if [ "$LEAK_COUNT" -ne 0 ]; then
-    echo "  [ПОМИЛКА] Знайдено витік персональних MAC-адрес у відстежуваних файлах ($LEAK_COUNT збігів)!"
-    git grep -n -iE "$FORBIDDEN_MACS" -- ':!scripts/smoke.sh' ':!.github/workflows/*'
+echo "[3/5] Перевірка відсутності витоку реальних MAC/секретів та дотримання мовної політики..."
+$PY - <<'PY'
+import re
+import subprocess
+import sys
+
+mac_re = re.compile(r"(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
+allowed_mac_re = re.compile(
+    r"^(?:00:11:22:33:44:[0-9a-f]{2}|aa:bb:cc:[0-9a-f]{2}:[0-9a-f]{2}:[0-9a-f]{2}|ff:ff:ff:ff:ff:ff)$",
+    re.IGNORECASE,
+)
+proc = subprocess.run(
+    [
+        "git", "grep", "-n", "-I", "-E", r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}",
+        "--", "server/", "config/", "esp32/", "scripts/", "devices/", "memory/", "prompts/", ".agents/", ".github/",
+    ],
+    capture_output=True,
+    text=True,
+)
+violations = []
+for line in proc.stdout.splitlines():
+    for mac in mac_re.findall(line):
+        if not allowed_mac_re.fullmatch(mac):
+            violations.append(f"{line} -> {mac}")
+if violations:
+    print("  [ПОМИЛКА] Знайдено недозволені MAC-адреси у коді/конфігах:")
+    for v in violations:
+        print("   ", v)
+    sys.exit(1)
+PY
+
+RU_LEAKS=$(git grep -n -I -E '[ёъыэЁЪЫЭ]' -- \
+    ':!*.pdf' \
+    ':!.agents/*' \
+    ':!.github/workflows/*' \
+    ':!scripts/smoke.sh' \
+    ':!training/*' \
+    ':!server/router/router.py' \
+    ':!server/commands/processor.py' \
+    ':!server/ai/tools.py' \
+    ':!server/devices/bluetooth_speaker.py' \
+    ':!server/services/ytmusic_service.py' \
+    ':!server/services/radio_service.py' \
+    ':!tests/test_dual_speaker_and_filters.py' \
+    ':!tests/test_voice_subsystem.py' || true)
+if [ -n "$RU_LEAKS" ]; then
+    echo "  [ПОМИЛКА] Знайдено російськомовний текст поза дозволеними фільтрами!"
+    echo "$RU_LEAKS"
     exit 1
 fi
-echo "  -> Жодних витоків реальних MAC-адрес не виявлено."
+echo "  -> Жодних витоків MAC-адрес та порушень мовної політики не виявлено."
 
 echo "[4/5] Перевірка компіляції прошивки ESP32..."
 if [ -n "$PIO_BIN" ] && [ -x "$PIO_BIN" ]; then

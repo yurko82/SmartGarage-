@@ -1,35 +1,35 @@
 {
   "version": "2.0",
-  "updated_at": 1794682144.062349,
+  "updated_at": 1795967137.6160116,
   "settings": {
     "dedup_window_sec": 0.8,
     "allow_rf_turn_on": false
   },
   "mappings": {
-    "9115963": {
-      "code": 9115963,
-      "hex": "0x8B193B",
-      "name": "Кнопка 0x8B193B",
-      "zone": "basement_fan",
+    "8100072": {
+      "code": 8100072,
+      "hex": "0x7B98E8",
+      "name": "Кнопка 0x7B98E8",
+      "zone": "basement_light",
       "action": "off",
       "enabled": true,
       "protocol": 1,
       "bits": 24,
-      "delay": 320,
-      "created_at": 1794673728.8327348,
-      "last_triggered": null
+      "delay": 355,
+      "created_at": 1795964129.740297,
+      "last_triggered": 1795967064.396932
     },
-    "156751": {
-      "code": 156751,
-      "hex": "0x2644F",
-      "name": "Кнопка 0x2644F",
+    "8100068": {
+      "code": 8100068,
+      "hex": "0x7B98E4",
+      "name": "Кнопка 0x7B98E4",
       "zone": "basement_fan",
       "action": "off",
       "enabled": true,
       "protocol": 1,
       "bits": 24,
-      "delay": 320,
-      "created_at": 1794673930.8964095,
+      "delay": 355,
+      "created_at": 1795967137.6137831,
       "last_triggered": null
     }
   },
@@ -38,27 +38,31 @@
       "id": "relay_basement_light",
       "name": "Підвал: Світло",
       "zone": "basement_light",
-      "code_on": 15835393,
-      "code_off": 15835394,
+      "code_on": 8100072,
+      "code_off": 8100072,
+      "code_on_hex": "0x7B98E8",
+      "code_off_hex": "0x7B98E8",
       "protocol": 1,
       "bits": 24,
-      "delay": 320,
+      "delay": 355,
       "enabled": true,
-      "created_at": 1794682144.0623152,
-      "last_switched": null,
-      "last_action": null
+      "created_at": 1795962740.3433893,
+      "last_switched": 1795967067.3982482,
+      "last_action": "off"
     },
     "relay_basement_fan": {
       "id": "relay_basement_fan",
       "name": "Підвал: Вентиляція",
       "zone": "basement_fan",
-      "code_on": 15835395,
-      "code_off": 15835396,
+      "code_on": 8100068,
+      "code_off": 8100068,
+      "code_on_hex": "0x7B98E4",
+      "code_off_hex": "0x7B98E4",
       "protocol": 1,
       "bits": 24,
-      "delay": 320,
+      "delay": 355,
       "enabled": true,
-      "created_at": 1794682144.062316,
+      "created_at": 1795962740.34339,
       "last_switched": null,
       "last_action": null
     },
@@ -72,7 +76,7 @@
       "bits": 24,
       "delay": 320,
       "enabled": true,
-      "created_at": 1794682144.0623167,
+      "created_at": 1795962740.3433902,
       "last_switched": null,
       "last_action": null
     },
@@ -86,7 +90,7 @@
       "bits": 24,
       "delay": 320,
       "enabled": true,
-      "created_at": 1794682144.062318,
+      "created_at": 1795962740.3433905,
       "last_switched": null,
       "last_action": null
     }

@@ -56,6 +56,9 @@ const uint8_t DEFAULT_MODEM_BSSID[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 #define TOPIC_TELEMETRY "smartgarage/esp32/telemetry"
 #define TOPIC_COMMAND   "smartgarage/esp32/command"
 #define TOPIC_STATUS    "smartgarage/esp32/status"
+#define TOPIC_RF_RX     "smartgarage/rf/rx"
+#define TOPIC_RF_TX     "smartgarage/rf/tx"
+#define TOPIC_RELAY_SET "smartgarage/relay/+/set"
 
 // --- Pin Definitions (Relays, I2C Sensor & SPI Transceiver) ---
 #if CONFIG_IDF_TARGET_ESP32S3
