@@ -1,19 +1,41 @@
 #!/usr/bin/env bash
-# scripts/smoke.sh — Швидка комплексна перевірка працездатності SmartGarage
+# scripts/smoke.sh — Комплексна перевірка працездатності та цілісності SmartGarage
 set -eo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
+SMOKE_MODE="${SMOKE_MODE:-full}"
+for arg in "$@"; do
+    case "$arg" in
+        --ci)
+            SMOKE_MODE="ci"
+            ;;
+        --full)
+            SMOKE_MODE="full"
+            ;;
+        *)
+            echo "[FAIL] Невідомий аргумент: $arg (підтримуються: --ci, --full)" >&2
+            exit 2
+            ;;
+    esac
+done
+
+FAILED_COUNT=0
+SKIPPED_OPTIONAL_COUNT=0
+
 echo "=================================================="
 echo "  SmartGarage Smoke Test & Integrity Check        "
+echo "  Режим: $SMOKE_MODE"
 echo "=================================================="
 
 # 1. Визначення Python / Pytest
-if [ -n "$VENV_PYTHON" ] && [ -x "$VENV_PYTHON" ]; then
+if [ -n "${VENV_PYTHON:-}" ] && [ -x "$VENV_PYTHON" ]; then
     PY="$VENV_PYTHON"
 elif [ -x "$HOME/AI/sg-venv/bin/python" ]; then
     PY="$HOME/AI/sg-venv/bin/python"
+elif [ -x "$REPO_ROOT/venv/bin/python" ]; then
+    PY="$REPO_ROOT/venv/bin/python"
 elif [ -x "$HOME/AI/OpenInterpreter/venv/bin/python" ]; then
     PY="$HOME/AI/OpenInterpreter/venv/bin/python"
 else
@@ -25,26 +47,57 @@ if [ ! -x "$PYTEST" ]; then
     PYTEST="pytest"
 fi
 
-PIO_BIN="$HOME/.local/bin/pio"
-if [ ! -x "$PIO_BIN" ]; then
-    PIO_BIN="$(command -v pio || true)"
+if [ -z "${PIO_BIN+x}" ]; then
+    PIO_BIN="$HOME/.local/bin/pio"
+    if [ ! -x "$PIO_BIN" ]; then
+        PIO_BIN="$(command -v pio || true)"
+    fi
 fi
 
-echo "[1/5] Перевірка компіляції байт-коду Python..."
-$PY -m compileall -q server/ tests/ scripts/
+SYSTEMCTL_BIN="${SYSTEMCTL_BIN:-systemctl}"
+
+echo "[1/6] Перевірка компіляції байт-коду Python..."
+"$PY" -m compileall -q server/ tests/ scripts/
 echo "  -> Байт-код скомпільовано успішно."
 
-echo "[2/5] Запуск юніт-тестів..."
-TESTING=true \
-ADMIN_PIN=9876 \
-ESP32_API_KEY=ci_test_esp32_key_12345 \
-OPENROUTER_API_KEY='' \
-PYTHONPATH=. \
-$PYTEST -q tests/
-echo "  -> Усі тести пройдено успішно."
+echo "[2/6] Валідація JSON-конфігів..."
+"$PY" - <<'PY'
+import json
+import pathlib
+import sys
 
-echo "[3/5] Перевірка відсутності витоку реальних MAC/секретів та дотримання мовної політики..."
-$PY - <<'PY'
+json_files = [
+    pathlib.Path("config/rf_mappings.json"),
+    pathlib.Path("config/automation_rules.json"),
+    pathlib.Path(".agents/plugins/smartgarage-squad/plugin.json"),
+]
+for path in json_files:
+    if not path.is_file():
+        print(f"  [FAIL] Відсутній обов'язковий JSON-файл: {path}", file=sys.stderr)
+        sys.exit(1)
+    try:
+        json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        print(f"  [FAIL] Невалідний JSON у {path}: {exc}", file=sys.stderr)
+        sys.exit(1)
+print(f"  -> Перевірено JSON-файлів: {len(json_files)} (OK).")
+PY
+
+echo "[3/6] Запуск юніт-тестів..."
+if [ "${SMOKE_FAST_TESTS:-0}" = "1" ]; then
+    echo "  -> [FAST] Пропущено повний прогін pytest (SMOKE_FAST_TESTS=1)."
+else
+    TESTING=true \
+    ADMIN_PIN=9876 \
+    ESP32_API_KEY=ci_test_esp32_key_12345 \
+    OPENROUTER_API_KEY='' \
+    PYTHONPATH=. \
+    "$PYTEST" -q tests/
+    echo "  -> Усі тести пройдено успішно."
+fi
+
+echo "[4/6] Перевірка відсутності витоку реальних MAC/секретів та дотримання мовної політики..."
+"$PY" - <<'PY'
 import re
 import subprocess
 import sys
@@ -68,9 +121,9 @@ for line in proc.stdout.splitlines():
         if not allowed_mac_re.fullmatch(mac):
             violations.append(f"{line} -> {mac}")
 if violations:
-    print("  [ПОМИЛКА] Знайдено недозволені MAC-адреси у коді/конфігах:")
+    print("  [FAIL] Знайдено недозволені MAC-адреси у коді/конфігах:", file=sys.stderr)
     for v in violations:
-        print("   ", v)
+        print("   ", v, file=sys.stderr)
     sys.exit(1)
 PY
 
@@ -89,39 +142,67 @@ RU_LEAKS=$(git grep -n -I -E '[ёъыэЁЪЫЭ]' -- \
     ':!tests/test_dual_speaker_and_filters.py' \
     ':!tests/test_voice_subsystem.py' || true)
 if [ -n "$RU_LEAKS" ]; then
-    echo "  [ПОМИЛКА] Знайдено російськомовний текст поза дозволеними фільтрами!"
-    echo "$RU_LEAKS"
+    echo "  [FAIL] Знайдено російськомовний текст поза дозволеними фільтрами!" >&2
+    echo "$RU_LEAKS" >&2
     exit 1
 fi
 echo "  -> Жодних витоків MAC-адрес та порушень мовної політики не виявлено."
 
-echo "[4/5] Перевірка компіляції прошивки ESP32..."
-if [ -n "$PIO_BIN" ] && [ -x "$PIO_BIN" ]; then
+echo "[5/6] Перевірка компіляції прошивки ESP32..."
+if [ -n "${PIO_BIN:-}" ] && [ -x "$PIO_BIN" ]; then
     if [ ! -f "esp32/src/secrets.h" ] && [ -f "esp32/src/secrets.h.example" ]; then
         cp esp32/src/secrets.h.example esp32/src/secrets.h
     fi
-    $PIO_BIN run -d esp32 -s
+    "$PIO_BIN" run -d esp32 -s
     echo "  -> Прошивка ESP32 зібрана успішно."
 else
-    echo "  [ПРОПУЩЕНО] PlatformIO не встановлено або не знайдено в PATH."
+    echo "  [SKIP/OPTIONAL] PlatformIO не встановлено або не знайдено в PATH."
+    SKIPPED_OPTIONAL_COUNT=$((SKIPPED_OPTIONAL_COUNT + 1))
 fi
 
-echo "[5/5] Перевірка стану локальних сервісів..."
-if command -v systemctl >/dev/null 2>&1; then
-    if systemctl is-active --quiet mosquitto; then
-        echo "  -> Mosquitto MQTT: active"
-    else
-        echo "  -> Mosquitto MQTT: inactive (або не налаштовано як системний сервіс)"
+echo "[6/6] Перевірка стану локальних сервісів..."
+if [ "$SMOKE_MODE" = "ci" ]; then
+    echo "  [SKIP/OPTIONAL] Перевірка сервісів mosquitto/smartgarage пропущена у CI-режимі."
+    SKIPPED_OPTIONAL_COUNT=$((SKIPPED_OPTIONAL_COUNT + 1))
+else
+    SYSTEMCTL_AVAILABLE=0
+    if [[ "$SYSTEMCTL_BIN" == */* ]]; then
+        [ -x "$SYSTEMCTL_BIN" ] && SYSTEMCTL_AVAILABLE=1
+    elif command -v "$SYSTEMCTL_BIN" >/dev/null 2>&1; then
+        SYSTEMCTL_AVAILABLE=1
     fi
-    if systemctl --user is-active --quiet smartgarage 2>/dev/null; then
-        echo "  -> smartgarage (user service): active"
-    elif systemctl is-active --quiet smartgarage 2>/dev/null; then
-        echo "  -> smartgarage (system service): active"
+
+    if [ "$SYSTEMCTL_AVAILABLE" -eq 0 ]; then
+        echo "  [FAIL] Утиліта systemctl недоступна ($SYSTEMCTL_BIN) у бойовому режимі." >&2
+        FAILED_COUNT=$((FAILED_COUNT + 1))
     else
-        echo "  -> smartgarage: inactive (запущено вручну або зупинено)"
+        if "$SYSTEMCTL_BIN" is-active --quiet mosquitto; then
+            echo "  -> Mosquitto MQTT: active"
+        else
+            echo "  [FAIL] Сервіс mosquitto не активний." >&2
+            FAILED_COUNT=$((FAILED_COUNT + 1))
+        fi
+
+        if "$SYSTEMCTL_BIN" --user is-active --quiet smartgarage 2>/dev/null; then
+            echo "  -> smartgarage (user service): active"
+        elif "$SYSTEMCTL_BIN" is-active --quiet smartgarage 2>/dev/null; then
+            echo "  -> smartgarage (system service): active"
+        else
+            echo "  [FAIL] Сервіс smartgarage не активний." >&2
+            FAILED_COUNT=$((FAILED_COUNT + 1))
+        fi
     fi
 fi
 
 echo "=================================================="
-echo "  Всі smoke-перевірки пройдено успішно (ЗЕЛЕНИЙ СТАН) "
-echo "=================================================="
+if [ "$FAILED_COUNT" -gt 0 ]; then
+    echo "  [FAIL] Smoke-перевірки провалено (помилок: $FAILED_COUNT)"
+    echo "=================================================="
+    exit 1
+elif [ "$SKIPPED_OPTIONAL_COUNT" -eq 0 ]; then
+    echo "  Всі smoke-перевірки пройдено успішно (ЗЕЛЕНИЙ СТАН)"
+    echo "=================================================="
+else
+    echo "  Критичні перевірки пройдено (пропущено опційних компонентів: $SKIPPED_OPTIONAL_COUNT — SKIP/OPTIONAL)"
+    echo "=================================================="
+fi

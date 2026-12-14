@@ -3,25 +3,70 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#030b10">
     <title>Smart Garage — AI Control Center</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏠</text></svg>">
-    <link rel="stylesheet" href="/static/css/theme.css?v=0.3.1">
-    <link rel="stylesheet" href="/static/css/style.css?v=0.4.1">
+    <link rel="stylesheet" href="/static/css/theme.css?v=0.9.0">
+    <link rel="stylesheet" href="/static/css/style.css?v=0.9.0">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
+    <!-- Багатошарова жива голографічна HUD-сцена -->
+    <div class="hud-backdrop" aria-hidden="true">
+        <div class="hud-nebula"></div>
+        <div class="hud-grid-horizon"></div>
+        <div class="hud-grid-floor">
+            <div class="hud-grid-plane"></div>
+        </div>
+        <svg class="hud-pcb-svg" viewBox="0 0 1600 900" preserveAspectRatio="none">
+            <path class="pcb-trace-cyan" d="M 0 64 L 180 64 L 220 24 L 460 24 L 500 64 L 640 64" />
+            <path class="pcb-pulse-cyan" d="M 0 64 L 180 64 L 220 24 L 460 24 L 500 64 L 640 64" />
+            <path class="pcb-trace-cyan" d="M 1600 72 L 1390 72 L 1345 28 L 1090 28 L 1045 72 L 920 72" />
+            <path class="pcb-pulse-cyan delay-1" d="M 1600 72 L 1390 72 L 1345 28 L 1090 28 L 1045 72 L 920 72" />
+            <path class="pcb-trace-cyan" d="M 0 240 L 68 240 L 102 274 L 102 430 L 66 466 L 0 466" />
+            <path class="pcb-pulse-cyan delay-2" d="M 0 240 L 68 240 L 102 274 L 102 430 L 66 466 L 0 466" />
+            <path class="pcb-trace-cyan" d="M 1600 220 L 1528 220 L 1492 256 L 1492 440 L 1528 476 L 1600 476" />
+            <path class="pcb-pulse-cyan delay-1" d="M 1600 220 L 1528 220 L 1492 256 L 1492 440 L 1528 476 L 1600 476" />
+            <circle class="pcb-node-cyan" cx="180" cy="64" r="3.5" />
+            <circle class="pcb-node-cyan" cx="460" cy="24" r="3.5" />
+            <circle class="pcb-node-cyan" cx="640" cy="64" r="3.5" />
+            <circle class="pcb-node-cyan" cx="1390" cy="72" r="3.5" />
+            <circle class="pcb-node-cyan" cx="1090" cy="28" r="3.5" />
+            <circle class="pcb-node-cyan" cx="920" cy="72" r="3.5" />
+            <circle class="pcb-node-cyan" cx="102" cy="274" r="3" />
+            <circle class="pcb-node-cyan" cx="1492" cy="256" r="3" />
+            <path class="pcb-trace-amber" d="M 0 842 L 240 842 L 278 804 L 540 804 L 580 844 L 820 844" />
+            <path class="pcb-pulse-amber" d="M 0 842 L 240 842 L 278 804 L 540 804 L 580 844 L 820 844" />
+            <path class="pcb-trace-amber" d="M 1600 842 L 1360 842 L 1322 804 L 1060 804 L 1020 844 L 780 844" />
+            <path class="pcb-pulse-amber delay-1" d="M 1600 842 L 1360 842 L 1322 804 L 1060 804 L 1020 844 L 780 844" />
+            <path class="pcb-trace-amber" d="M 140 878 L 410 878 L 436 852 L 1164 852 L 1190 878 L 1460 878" />
+            <path class="pcb-pulse-amber delay-1" d="M 140 878 L 410 878 L 436 852 L 1164 852 L 1190 878 L 1460 878" />
+            <circle class="pcb-node-amber" cx="278" cy="804" r="4" />
+            <circle class="pcb-node-amber" cx="540" cy="804" r="4" />
+            <circle class="pcb-node-amber" cx="800" cy="844" r="4.5" />
+            <circle class="pcb-node-amber" cx="1060" cy="804" r="4" />
+            <circle class="pcb-node-amber" cx="1322" cy="804" r="4" />
+        </svg>
+        <canvas class="hud-particles-canvas" id="hudParticlesCanvas"></canvas>
+    </div>
+
     <div class="app-layout">
         <!-- Sidebar / Navigation & Quick Actions -->
         <aside class="sidebar">
             <div class="brand">
-                <div class="brand-icon">⚡</div>
+                <div class="brand-icon hex-badge hex-badge-cyan"><span>⚡</span></div>
                 <div class="brand-text">
                     <h1 class="brand-title">Smart Garage</h1>
                     <span class="brand-sub">AI Infrastructure</span>
                 </div>
+                <div class="hud-radar" title="Голографічний сканер систем" aria-hidden="true">
+                    <div class="hud-radar-crosshair"></div>
+                    <div class="hud-radar-sweep"></div>
+                    <div class="hud-radar-blip"></div>
+                </div>
             </div>
 
-            <div class="status-card">
+            <div class="status-card hud-corners">
                 <div class="status-header">
                     <span class="status-dot online" id="statusDot"></span>
                     <span class="status-text" id="statusText">Перевірка зв'язку...</span>
@@ -47,8 +92,11 @@
             </div>
 
             <!-- Hardware Telemetry Widget -->
-            <div class="telemetry-card">
-                <h3>Датчики та пристрої</h3>
+            <div class="telemetry-card hud-corners">
+                <div class="hud-card-heading">
+                    <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true"><span>🌡️</span></span>
+                    <h3>Датчики та пристрої</h3>
+                </div>
                 <div class="telemetry-grid">
                     <div class="telemetry-item">
                         <span class="label">🌡️ 1-й пов (Гараж):</span>
@@ -83,6 +131,49 @@
                         <span class="val-badge" id="telLight">Очікує реле</span>
                     </div>
                 </div>
+            </div>
+
+            <!-- Inverter & Power Widget -->
+            <div class="telemetry-card inverter-card hud-corners hud-corners-amber" id="inverterCard">
+                <div class="inverter-card-header">
+                    <div class="hud-card-heading">
+                        <span class="hex-badge hex-badge-amber hex-badge-sm" aria-hidden="true"><span>⚡</span></span>
+                        <h3>Інвертор та живлення</h3>
+                    </div>
+                    <button type="button" class="btn-inverter-refresh" id="refreshInverterBtn" title="Оновити дані інвертора" aria-label="Оновити дані інвертора">🔄 Оновити</button>
+                </div>
+                <div class="inverter-status-row">
+                    <span class="val-badge" id="invOnlineBadge">Офлайн</span>
+                    <span class="val-badge" id="invGridBadge" title="Стан зовнішньої електромережі 220В">Мережа 220В: --</span>
+                </div>
+                <div class="inverter-battery-block">
+                    <div class="inverter-battery-top">
+                        <span class="label">🔋 АКБ:</span>
+                        <span class="inverter-bat-text" id="invBatText">-- % (-- В)</span>
+                    </div>
+                    <div class="inverter-progress-track" aria-hidden="true">
+                        <div class="inverter-progress-fill" id="invBatBar" style="width: 0%;"></div>
+                    </div>
+                </div>
+                <div class="telemetry-grid inverter-metrics-grid">
+                    <div class="telemetry-item">
+                        <span class="label">☀️ Сонце PV:</span>
+                        <span class="val-badge" id="invPvPower">-- Вт</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="label">🔌 Навантаження:</span>
+                        <span class="val-badge" id="invLoadPower">-- Вт</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="label">⚡ Заряд / Розряд:</span>
+                        <span class="val-badge" id="invChargeDischarge">-- Вт</span>
+                    </div>
+                    <div class="telemetry-item">
+                        <span class="label">🌡️ Температура:</span>
+                        <span class="val-badge" id="invTemp">-- °C</span>
+                    </div>
+                </div>
+                <div class="inverter-sub-status" id="invSubStatus">Очікує даних інвертора</div>
             </div>
 
             <div class="quick-actions">
@@ -132,7 +223,10 @@
                     </button>
                 </div>
                 <div class="header-actions">
-                    <a href="/squad" class="btn-icon" style="text-decoration: none; color: #38bdf8; border-color: rgba(56, 189, 248, 0.45); background: rgba(56, 189, 248, 0.1);" title="Відкрити Гаражний Штаб Субботів" aria-label="Відкрити Гаражний Штаб Субботів">
+                    <div class="hud-equalizer" title="Голографічний індикатор ефіру" aria-hidden="true">
+                        <span></span><span></span><span></span><span></span><span></span><span></span>
+                    </div>
+                    <a href="/squad" class="btn-icon btn-icon-hud-cyan" style="text-decoration: none;" title="Відкрити Гаражний Штаб Субботів" aria-label="Відкрити Гаражний Штаб Субботів">
                         <span>🤖</span>
                         <span>Штаб ботів</span>
                     </a>
@@ -311,6 +405,9 @@
                             <div style="display: flex; flex-direction: column; gap: 6px; min-width: 240px; flex: 1;">
                                 <div style="display: flex; align-items: center; gap: 10px;">
                                     <span style="font-size: 1.2rem; animation: pulse 2s infinite;">🎵</span>
+                                    <div class="hud-equalizer" aria-hidden="true">
+                                        <span></span><span></span><span></span><span></span><span></span><span></span>
+                                    </div>
                                     <div style="display: flex; flex-direction: column; overflow: hidden;">
                                         <span style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Зараз відтворюється:</span>
                                         <span id="fullJblNowPlaying" style="font-size: 14px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 460px;">Немає активного відтворення</span>
@@ -1093,8 +1190,9 @@
         </main>
     </div>
 
-    <script src="/static/js/api.js?v=0.1.0"></script>
-    <script src="/static/js/app.js?v=0.4.6"></script>
+    <script src="/static/js/api.js?v=0.9.0"></script>
+    <script src="/static/js/app.js?v=0.9.0"></script>
+    <script src="/static/js/hud-fx.js?v=0.9.0"></script>
 </body>
 </html>
 

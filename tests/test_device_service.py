@@ -234,5 +234,178 @@ class TestDeviceService(unittest.TestCase):
         self.assertIsInstance(garage.device_service, DeviceService)
 
 
+class TestSensorFreshnessAndTimestamps(unittest.TestCase):
+    def test_freshness_fresh_stale_offline_missing_and_future(self):
+        import time
+
+        from server.sensors.freshness import (
+            SENSOR_FRESHNESS_THRESHOLD_SECONDS,
+            STATUS_NOT_INSTALLED,
+            STATUS_OFFLINE,
+            STATUS_ONLINE,
+            STATUS_STALE,
+            build_sensor_payload,
+            merge_sensor_readings,
+        )
+
+        now = time.time()
+
+        # 1. Fresh sample
+        fresh = build_sensor_payload(
+            floor="floor2",
+            name="2-й поверх",
+            mac="00:11:22:33:44:04",
+            temperature=21.4,
+            humidity=50.2,
+            last_updated=now - 30,
+            is_online_reported=True,
+            installed=True,
+            now=now,
+        )
+        self.assertEqual(fresh["status"], STATUS_ONLINE)
+        self.assertEqual(fresh["current_temperature"], 21.4)
+        self.assertEqual(fresh["current_humidity"], 50.2)
+
+        # 2. Stale sample
+        stale = build_sensor_payload(
+            floor="floor2",
+            name="2-й поверх",
+            mac="00:11:22:33:44:04",
+            temperature=21.4,
+            humidity=50.2,
+            last_updated=now - SENSOR_FRESHNESS_THRESHOLD_SECONDS - 10,
+            is_online_reported=True,
+            installed=True,
+            now=now,
+        )
+        self.assertEqual(stale["status"], STATUS_STALE)
+        self.assertIsNone(stale["current_temperature"])
+        self.assertIsNone(stale["current_humidity"])
+
+        # 3. Offline sample
+        offline = build_sensor_payload(
+            floor="floor2",
+            name="2-й поверх",
+            mac="00:11:22:33:44:04",
+            temperature=21.4,
+            humidity=50.2,
+            last_updated=now - 30,
+            is_online_reported=False,
+            installed=True,
+            now=now,
+        )
+        self.assertEqual(offline["status"], STATUS_OFFLINE)
+        self.assertIsNone(offline["current_temperature"])
+        self.assertIsNone(offline["current_humidity"])
+
+        # 4. Missing / uninstalled sensor
+        missing = build_sensor_payload(
+            floor="floor2",
+            name="2-й поверх",
+            mac=None,
+            temperature=21.4,
+            humidity=50.2,
+            last_updated=now - 30,
+            is_online_reported=True,
+            installed=False,
+            now=now,
+        )
+        self.assertEqual(missing["status"], STATUS_NOT_INSTALLED)
+        self.assertIsNone(missing["current_temperature"])
+        self.assertIsNone(missing["current_humidity"])
+
+        # 5. Future timestamp (> now + 60) must never be online or win merge
+        future = build_sensor_payload(
+            floor="floor2",
+            name="2-й поверх",
+            mac="00:11:22:33:44:04",
+            temperature=99.0,
+            humidity=99.0,
+            last_updated=now + 3600,
+            is_online_reported=True,
+            installed=True,
+            now=now,
+        )
+        future["last_updated"] = now + 3600
+        future["online"] = True
+        self.assertEqual(future["status"], STATUS_STALE)
+        self.assertIsNone(future["current_temperature"])
+        self.assertIsNone(future["current_humidity"])
+
+        merged = merge_sensor_readings(fresh, future, now=now)
+        self.assertEqual(merged["current_temperature"], 21.4)
+
+    def test_esp32_webhook_sample_timestamp_and_duplicate_delivery(self):
+        import time
+
+        ctrl = ESP32Controller(mode="mock")
+        try:
+            now = time.time()
+            base_ts = now - 5.0
+            payload = {
+                "online": True,
+                "timestamp": base_ts,
+                "floors": {
+                    "basement": {
+                        "name": "Підвал",
+                        "mac": "00:11:22:33:44:03",
+                        "online": True,
+                        "temperature": 14.2,
+                        "humidity": 68.0,
+                        "last_read_ago_sec": 120,
+                    }
+                },
+            }
+            self.assertTrue(ctrl.update_from_webhook(payload, transport="http"))
+            b1 = ctrl.state["floors"]["basement"]
+            self.assertTrue(b1["is_new_sample"])
+            self.assertAlmostEqual(b1["sample_timestamp"], base_ts - 120, delta=0.5)
+            self.assertEqual(b1["last_updated"], b1["sample_timestamp"])
+
+            # Re-delivery of the same / older sample must set is_new_sample=False
+            payload_dup = {
+                "online": True,
+                "timestamp": base_ts,
+                "floors": {
+                    "basement": {
+                        "name": "Підвал",
+                        "mac": "00:11:22:33:44:03",
+                        "online": True,
+                        "temperature": 14.2,
+                        "humidity": 68.0,
+                        "last_read_ago_sec": 120,
+                    }
+                },
+            }
+            self.assertTrue(ctrl.update_from_webhook(payload_dup, transport="http"))
+            b2 = ctrl.state["floors"]["basement"]
+            self.assertFalse(b2["is_new_sample"])
+
+            # Offline or last_read_ago_sec < 0 must NOT overwrite last_updated with time.time()
+            saved_ts = b2["last_updated"]
+            payload_offline = {
+                "online": True,
+                "floors": {
+                    "basement": {
+                        "name": "Підвал",
+                        "mac": "00:11:22:33:44:03",
+                        "online": False,
+                        "temperature": 14.2,
+                        "humidity": 68.0,
+                        "last_read_ago_sec": -1,
+                    }
+                },
+            }
+            self.assertTrue(ctrl.update_from_webhook(payload_offline, transport="http"))
+            b3 = ctrl.state["floors"]["basement"]
+            self.assertFalse(b3["online"])
+            self.assertFalse(b3["is_new_sample"])
+            self.assertIsNone(b3["current_temperature"])
+            self.assertIsNone(b3["current_humidity"])
+            self.assertEqual(b3["last_updated"], saved_ts)
+        finally:
+            ctrl.close()
+
+
 if __name__ == "__main__":
     unittest.main()

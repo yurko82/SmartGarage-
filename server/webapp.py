@@ -444,42 +444,56 @@ def get_consolidated_floors_telemetry() -> dict[str, dict[str, Any]]:
     for fk in ("floor1", "floor2", "basement"):
         # 1. Base from host BLE
         base_payload = bt_floors.get(fk)
-        if not base_payload or (fk == "floor1" and not base_payload.get("installed")):
+        if not isinstance(base_payload, dict):
             base_payload = build_sensor_payload(
                 floor=fk,
                 name=default_names[fk],
-                mac="ESP32-AHT10" if fk == "floor1" else None,
-                installed=True,
-                now=now
+                mac=None,
+                installed=False,
+                now=now,
             )
 
-        # 2. Check ESP32 reading for this floor
+        # 2. Check ESP32 reading for this floor (only if ESP32 actually has a sensor/reading for it)
         if isinstance(esp_floors, dict) and fk in esp_floors and isinstance(esp_floors[fk], dict):
             ef = esp_floors[fk]
-            last_read = ef.get("last_read_ts") or ef.get("last_updated") or (esp_last_seen if ef.get("online") else None)
-            esp_reported_online = bool(esp_is_online and ef.get("online", False))
-
-            esp_payload = build_sensor_payload(
-                floor=fk,
-                name=ef.get("name") or base_payload.get("name") or default_names[fk],
-                mac=ef.get("mac") or base_payload.get("mac") or ("ESP32-AHT10" if fk == "floor1" else None),
-                temperature=ef.get("temperature"),
-                humidity=ef.get("humidity"),
-                battery=ef.get("battery"),
-                last_updated=last_read,
-                is_online_reported=esp_reported_online,
-                source=SOURCE_ESP32_SENSOR if fk == "floor1" else SOURCE_ESP32_BRIDGE,
-                installed=True,
-                now=now
+            has_esp_sensor = bool(
+                ef.get("mac")
+                or ef.get("installed")
+                or ef.get("temperature") is not None
+                or ef.get("humidity") is not None
             )
-            # Merge: fresher reading wins, offline cannot overwrite fresh online
-            base_payload = merge_sensor_readings(base_payload, esp_payload)
+            if has_esp_sensor:
+                last_read = ef.get("sample_timestamp") or ef.get("last_read_ts") or ef.get("last_updated")
+                if last_read is None and ef.get("last_read_ago_sec") is not None:
+                    try:
+                        ago = float(ef["last_read_ago_sec"])
+                        if math.isfinite(ago) and ago >= 0:
+                            last_read = now - ago
+                    except (ValueError, TypeError):
+                        last_read = None
+                esp_reported_online = bool(esp_is_online and ef.get("online", False))
 
-        # 3. If still no temperature recorded and floor is installed, check SQLite telemetry DB
-        if base_payload.get("installed") and base_payload.get("last_known_temperature") is None and hasattr(garage, "telemetry_db") and garage.telemetry_db:
+                esp_payload = build_sensor_payload(
+                    floor=fk,
+                    name=ef.get("name") or base_payload.get("name") or default_names[fk],
+                    mac=ef.get("mac") or base_payload.get("mac") or ("ESP32-AHT10" if fk == "floor1" else None),
+                    temperature=ef.get("temperature"),
+                    humidity=ef.get("humidity"),
+                    battery=ef.get("battery"),
+                    last_updated=last_read,
+                    is_online_reported=esp_reported_online,
+                    source=SOURCE_ESP32_SENSOR if fk == "floor1" else SOURCE_ESP32_BRIDGE,
+                    installed=True,
+                    now=now,
+                )
+                # Merge: fresher reading wins, offline cannot overwrite fresh online
+                base_payload = merge_sensor_readings(base_payload, esp_payload)
+
+        # 3. If still no temperature recorded, check SQLite telemetry DB fallback
+        if base_payload.get("last_known_temperature") is None and hasattr(garage, "telemetry_db") and garage.telemetry_db:
             try:
                 latest_db = garage.telemetry_db.get_latest_by_floor()
-                if fk in latest_db and latest_db[fk].get("temperature") is not None:
+                if isinstance(latest_db, dict) and fk in latest_db and latest_db[fk].get("temperature") is not None:
                     db_val = latest_db[fk]
                     db_payload = build_sensor_payload(
                         floor=fk,
@@ -492,7 +506,7 @@ def get_consolidated_floors_telemetry() -> dict[str, dict[str, Any]]:
                         is_online_reported=False,  # Database historical fallback is inherently offline/stale
                         source=SOURCE_SQLITE_HISTORY,
                         installed=True,
-                        now=now
+                        now=now,
                     )
                     base_payload = merge_sensor_readings(base_payload, db_payload)
             except Exception:
@@ -505,7 +519,7 @@ def get_consolidated_floors_telemetry() -> dict[str, dict[str, Any]]:
 
 @app.route("/api/garage/state", methods=["GET"])
 def garage_state():
-    state = garage.esp32.get_telemetry()
+    state = dict(garage.esp32.get_telemetry() or {})
     bt_telemetry = garage.bt_sensors.get_telemetry() if hasattr(garage, "bt_sensors") and garage.bt_sensors else {}
 
     floors = get_consolidated_floors_telemetry()
@@ -525,12 +539,16 @@ def garage_state():
             candidates.sort(key=lambda x: x.get("last_updated") or 0, reverse=True)
             primary_floor = candidates[0]
 
-    primary_current_temp = primary_floor["current_temperature"] if primary_floor else None
+    any_sensor_online = any(
+        f.get("online") and f.get("current_temperature") is not None
+        for f in floors.values()
+    )
+    primary_current_temp = primary_floor["current_temperature"] if (primary_floor and any_sensor_online) else None
     primary_last_known_temp = primary_floor["last_known_temperature"] if primary_floor else None
-    primary_current_hum = primary_floor["current_humidity"] if primary_floor else None
+    primary_current_hum = primary_floor["current_humidity"] if (primary_floor and any_sensor_online) else None
     primary_last_known_hum = primary_floor["last_known_humidity"] if primary_floor else None
     primary_name = primary_floor["name"] if primary_floor else "Підвал"
-    primary_online = primary_floor["online"] if primary_floor else False
+    primary_online = primary_floor["online"] if (primary_floor and any_sensor_online) else False
     primary_lu = primary_floor.get("last_updated") if primary_floor else None
 
     # Never return old temperature as current if sensor is offline / stale
@@ -578,6 +596,28 @@ def garage_state():
     state["speaker"] = garage.speaker.get_status() if hasattr(garage, "speaker") else {}
     state["esp32"] = garage.esp32.get_diagnostics() if hasattr(garage, "esp32") else {}
     state["rf"] = garage.esp32.get_rf_diagnostics() if hasattr(garage, "esp32") and garage.esp32 else {}
+    state["inverter"] = _get_inverter_payload(refresh=False)
+
+    presence_summary = {"present_count": 0, "present_now": []}
+    if hasattr(garage, "presence") and garage.presence:
+        try:
+            with garage.presence._lock:
+                present_entities = [
+                    {
+                        "name": d.get("name") or d.get("device_name") or "Пристрій",
+                        "role": d.get("role", "guest"),
+                        "zone": d.get("zone") or d.get("last_zone") or "Гараж",
+                    }
+                    for d in garage.presence.devices.values()
+                    if d.get("status") == "present"
+                ]
+            presence_summary = {
+                "present_count": len(present_entities),
+                "present_now": present_entities,
+            }
+        except Exception:
+            pass
+    state["presence"] = presence_summary
 
     # Record point into telemetry history only if real FRESH readings exist
     if primary_current_temp is not None and primary_online:
@@ -586,6 +626,32 @@ def garage_state():
     return jsonify({
         "success": True,
         "state": state
+    })
+
+
+def _get_inverter_payload(refresh: bool = False) -> dict:
+    """Повертає безпечний словник стану інвертора без винятків."""
+    if hasattr(garage, "get_inverter_status"):
+        try:
+            data = garage.get_inverter_status(refresh=refresh)
+            if isinstance(data, dict) and data:
+                return dict(data)
+        except Exception:
+            pass
+    return {"online": False}
+
+
+@app.route("/api/inverter", methods=["GET"])
+def api_inverter():
+    """Повертає телеметрію сонячного інвертора з підтримкою ?refresh=1."""
+    refresh_arg = (request.args.get("refresh") or "").strip().lower()
+    force_refresh = refresh_arg in ("1", "true", "yes")
+    inv_data = _get_inverter_payload(refresh=force_refresh)
+    if not inv_data.get("enabled", True):
+        return jsonify({"status": "ok", "inverter": {"online": False}})
+    return jsonify({
+        "status": "ok",
+        "inverter": inv_data,
     })
 
 
@@ -659,6 +725,18 @@ def esp32_poll():
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
+def _esp32_unconfirmed_response(error_msg: str, **extra: Any):
+    """Повертає чесний HTTP 503 (SSOT), коли команда не підтверджена контролером ESP32."""
+    payload: dict[str, Any] = {
+        "success": False,
+        "pending": True,
+        "confirmed": False,
+        "error": error_msg,
+    }
+    payload.update(extra)
+    return jsonify(payload), 503
+
+
 @app.route("/api/rf/pair", methods=["POST"])
 @require_auth
 def rf_pair_start():
@@ -669,7 +747,13 @@ def rf_pair_start():
         return jsonify({"success": False, "error": str(ve)}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.rf_pair(duration_sec=duration)
-        return jsonify({"success": ok, "pairing": True, "duration_sec": duration})
+        if not ok:
+            return _esp32_unconfirmed_response(
+                "ESP32 офлайн або не підтвердив режим прив'язки RF (timeout/немає ACK)",
+                pairing=False,
+                duration_sec=duration,
+            )
+        return jsonify({"success": True, "pairing": True, "duration_sec": duration, "confirmed": True})
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
@@ -678,7 +762,12 @@ def rf_pair_start():
 def rf_pair_stop():
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.rf_pair_stop()
-        return jsonify({"success": ok, "pairing": False})
+        if not ok:
+            return _esp32_unconfirmed_response(
+                "ESP32 офлайн або не підтвердив зупинку прив'язки RF (timeout/немає ACK)",
+                pairing=False,
+            )
+        return jsonify({"success": True, "pairing": False, "confirmed": True})
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
@@ -687,7 +776,11 @@ def rf_pair_stop():
 def rf_diag_route():
     if hasattr(garage, "esp32") and garage.esp32:
         if request.method == "POST":
-            garage.esp32.rf_diag()
+            ok = garage.esp32.rf_diag()
+            if not ok:
+                return _esp32_unconfirmed_response(
+                    "ESP32 офлайн або не підтвердив запит RF-діагностики (timeout/немає ACK)",
+                )
             import time
 
             time.sleep(0.08)
@@ -710,7 +803,13 @@ def rf_learn_start_route():
         return jsonify({"success": False, "error": str(ve)}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.rf_learn_start(duration_sec=duration)
-        return jsonify({"success": ok, "learning": True, "duration_sec": duration})
+        if not ok:
+            return _esp32_unconfirmed_response(
+                "ESP32 офлайн або не підтвердив запуск навчання RF (timeout/немає ACK)",
+                learning=False,
+                duration_sec=duration,
+            )
+        return jsonify({"success": True, "learning": True, "duration_sec": duration, "confirmed": True})
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
@@ -719,7 +818,12 @@ def rf_learn_start_route():
 def rf_learn_stop_route():
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.rf_learn_stop()
-        return jsonify({"success": ok, "learning": False})
+        if not ok:
+            return _esp32_unconfirmed_response(
+                "ESP32 офлайн або не підтвердив зупинку навчання RF (timeout/немає ACK)",
+                learning=False,
+            )
+        return jsonify({"success": True, "learning": False, "confirmed": True})
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
@@ -933,7 +1037,13 @@ def rf_relays_test(relay_id):
     action = data.get("action", "on")
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.test_rf_relay(relay_id, action=action)
-        return jsonify({"success": ok, "relay_id": relay_id, "action": action})
+        if not ok:
+            return _esp32_unconfirmed_response(
+                "ESP32 офлайн або не підтвердив тест RF-реле (timeout/немає ACK)",
+                relay_id=relay_id,
+                action=action,
+            )
+        return jsonify({"success": True, "relay_id": relay_id, "action": action, "confirmed": True})
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
@@ -948,7 +1058,14 @@ def rf_relays_pair(relay_id):
         return jsonify({"success": False, "error": str(ve)}), 400
     if hasattr(garage, "esp32") and garage.esp32:
         ok = garage.esp32.pair_rf_relay(relay_id, action=action, duration_sec=duration)
-        return jsonify({"success": ok, "relay_id": relay_id, "action": action, "duration": duration})
+        if not ok:
+            return _esp32_unconfirmed_response(
+                "ESP32 офлайн або не підтвердив прив'язку RF-реле (timeout/немає ACK)",
+                relay_id=relay_id,
+                action=action,
+                duration=duration,
+            )
+        return jsonify({"success": True, "relay_id": relay_id, "action": action, "duration": duration, "confirmed": True})
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
@@ -985,8 +1102,19 @@ def rf_transmit_route():
         tx_ok = bool(tx_info.get("tx_ok", ok))
         tx_state = tx_info.get("tx_state")
         rx_restored = bool(tx_info.get("rx_restored", ok))
+        if not ok:
+            return _esp32_unconfirmed_response(
+                "ESP32 офлайн або не підтвердив RF-передачу (timeout/немає ACK)",
+                code=code_int,
+                zone=zone,
+                action=action,
+                tx_ok=tx_ok,
+                tx_state=tx_state,
+                rx_restored=rx_restored,
+            )
         return jsonify({
-            "success": ok,
+            "success": True,
+            "confirmed": True,
             "code": code_int,
             "zone": zone,
             "action": action,
@@ -1062,6 +1190,46 @@ def get_telemetry_history():
     })
 
 
+_last_telemetry_history_sample_ts: float | None = None
+
+
+def _extract_sample_timestamp(payload: dict[str, Any], now: float) -> tuple[float | None, bool]:
+    """Extract measurement timestamp from payload.
+
+    Returns (sample_ts, is_valid_and_fresh).
+    If no explicit sample timestamp is present, returns (None, True).
+    """
+    raw_ts = payload.get("sample_timestamp")
+    if raw_ts is None:
+        raw_ts = payload.get("last_read_ts")
+    if raw_ts is None:
+        raw_ts = payload.get("last_updated")
+    if raw_ts is None and payload.get("last_read_ago_sec") is not None:
+        try:
+            ago = float(payload["last_read_ago_sec"])
+            if not math.isfinite(ago) or ago < 0:
+                return None, False
+            raw_ts = now - ago
+        except (ValueError, TypeError):
+            return None, False
+
+    if raw_ts is None:
+        return None, True
+
+    try:
+        if isinstance(raw_ts, bool):
+            return None, False
+        ts_val = float(raw_ts)
+    except (ValueError, TypeError):
+        return None, False
+
+    if not math.isfinite(ts_val) or ts_val > now + 60.0:
+        return ts_val if math.isfinite(ts_val) else None, False
+    if (now - ts_val) > SENSOR_FRESHNESS_THRESHOLD_SECONDS:
+        return ts_val, False
+    return ts_val, True
+
+
 @app.route("/api/esp32/telemetry", methods=["POST"])
 def esp32_telemetry():
     ip = get_client_ip()
@@ -1127,48 +1295,74 @@ def esp32_telemetry():
         garage.automation.evaluate_telemetry(data)
         # Update cache from ESP32 BLE reading if present
         floors_data = data.get("floors")
-        if isinstance(floors_data, dict) and hasattr(garage, "bt_sensors") and garage.bt_sensors:
-            with garage.bt_sensors._lock:
-                for fk, fval in floors_data.items():
-                    if not isinstance(fval, dict):
-                        continue
-                    mac = fval.get("mac")
-                    if mac and mac in garage.bt_sensors.sensors:
-                        s = garage.bt_sensors.sensors[mac]
-                        is_sensor_online = bool(fval.get("online", False))
-                        if fval.get("temperature") is not None and is_sensor_online:
-                            s["temperature"] = fval["temperature"]
-                            s["humidity"] = fval.get("humidity")
-                            s["battery"] = fval.get("battery")
-                            s["online"] = True
-                            s["source"] = SOURCE_ESP32_BRIDGE
-                            s["last_updated"] = time.time()
-                        elif not is_sensor_online:
-                            # Preserve fresher direct BLE reading if present; do not overwrite fresh reading
-                            cur_lu = s.get("last_updated")
-                            if not cur_lu or (time.time() - cur_lu > SENSOR_FRESHNESS_THRESHOLD_SECONDS):
-                                s["online"] = False
-            garage.bt_sensors._save_cache()
+        has_fresh_online_floor = False
+        if isinstance(floors_data, dict):
+            if hasattr(garage, "bt_sensors") and garage.bt_sensors:
+                with garage.bt_sensors._lock:
+                    for fk, fval in floors_data.items():
+                        if not isinstance(fval, dict):
+                            continue
+                        sample_ts, sample_fresh = _extract_sample_timestamp(fval, now)
+                        is_sensor_online = bool(fval.get("online", False)) and not bool(fval.get("is_stale", False)) and sample_fresh
+                        mac = fval.get("mac")
+                        if mac and mac in garage.bt_sensors.sensors:
+                            s = garage.bt_sensors.sensors[mac]
+                            cur_lu = s.get("last_updated") or 0
+                            if fval.get("temperature") is not None and is_sensor_online:
+                                eff_ts = sample_ts if sample_ts is not None else now
+                                if eff_ts > cur_lu:
+                                    s["temperature"] = fval["temperature"]
+                                    s["humidity"] = fval.get("humidity")
+                                    s["battery"] = fval.get("battery")
+                                    s["online"] = True
+                                    s["source"] = SOURCE_ESP32_BRIDGE
+                                    s["last_updated"] = eff_ts
+                            elif not is_sensor_online:
+                                # Preserve fresher direct BLE reading if present; do not overwrite fresh reading
+                                if not cur_lu or (now - cur_lu > SENSOR_FRESHNESS_THRESHOLD_SECONDS):
+                                    s["online"] = False
+                garage.bt_sensors._save_cache()
 
-            # Record into SQLite TelemetryDB only for online readings
-            if hasattr(garage, "telemetry_db") and garage.telemetry_db:
-                for fk, fval in data["floors"].items():
-                    if isinstance(fval, dict) and fval.get("online") and fval.get("temperature") is not None:
+            # Record into SQLite TelemetryDB only for fresh online readings
+            for fk, fval in floors_data.items():
+                if not isinstance(fval, dict):
+                    continue
+                sample_ts, sample_fresh = _extract_sample_timestamp(fval, now)
+                is_sensor_online = bool(fval.get("online", False)) and not bool(fval.get("is_stale", False)) and sample_fresh
+                if is_sensor_online and fval.get("temperature") is not None:
+                    has_fresh_online_floor = True
+                    if hasattr(garage, "telemetry_db") and garage.telemetry_db:
                         garage.telemetry_db.record(
                             floor=fk,
                             temperature=fval["temperature"],
                             humidity=fval.get("humidity"),
                             battery=fval.get("battery"),
                             mac=fval.get("mac"),
-                            sensor_name=fval.get("name")
+                            sensor_name=fval.get("name"),
+                            sample_timestamp=sample_ts,
                         )
+
         temp = data.get("temperature")
         hum = data.get("humidity")
         door = garage.esp32.state.get("door", "unknown")
         light = garage.esp32.state.get("light", False)
         car = bool(data.get("car_present"))
-        if (temp is not None or hum is not None) and data.get("online"):
-            telemetry_history.add(temp=temp, hum=hum, door=door, light=light, car=car)
+        top_sample_ts, top_sample_fresh = _extract_sample_timestamp(data, now)
+        top_online = bool(data.get("online")) and not bool(data.get("is_stale", False)) and top_sample_fresh
+        if isinstance(floors_data, dict) and floors_data and not has_fresh_online_floor:
+            top_online = False
+        if (temp is not None or hum is not None) and top_online:
+            global _last_telemetry_history_sample_ts
+            eff_hist_ts = top_sample_ts if top_sample_ts is not None else (float(ts) if ts is not None else None)
+            is_duplicate_old_packet = (
+                eff_hist_ts is not None
+                and _last_telemetry_history_sample_ts is not None
+                and eff_hist_ts <= _last_telemetry_history_sample_ts
+            )
+            if not is_duplicate_old_packet:
+                telemetry_history.add(temp=temp, hum=hum, door=door, light=light, car=car)
+                if eff_hist_ts is not None:
+                    _last_telemetry_history_sample_ts = eff_hist_ts
 
     return jsonify({
         "success": success,
@@ -1894,7 +2088,9 @@ def voice_tts():
         return jsonify({
             "success": False,
             "error": str(e),
-            "fallback_to_browser": True
+            "fallback_to_browser": True,
+            "browser_fallback": True,
+            "fallback_mode": "speechSynthesis",
         }), 503
 
 

@@ -37,3 +37,10 @@ projector:
   ip: "192.0.2.191"
   dlna_uuid: "00000000-0000-0000-0000-000000000000"
   name: "HY350MAX"
+
+inverter:
+  enabled: false
+  host: "192.168.100.xxx"
+  port: 8000
+  poll_interval_sec: 15
+  low_battery_pct: 20

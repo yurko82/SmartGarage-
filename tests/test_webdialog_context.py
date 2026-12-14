@@ -415,5 +415,319 @@ class TestOpenRouterToolCallCycleAndFormat(unittest.TestCase):
         self.assertIn("невідомий tool_call_id", err)
 
 
+class TestAuditSection5AIHardening(unittest.TestCase):
+    """Тести Розділу 5 аудиту: повна санітизація OpenRouter, потокобезпечний бюджет,
+    персистентність DEFAULT_VOICE_SESSION_ID та багатораундові tool_rounds.
+    """
+
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self.tmp_dir.name)
+        self.usage_path = self.tmp_path / "openrouter_usage.json"
+        self.sessions_path = self.tmp_path / "dialog_sessions.json"
+
+    def tearDown(self):
+        self.tmp_dir.cleanup()
+
+    def test_outbound_payload_full_sanitization(self):
+        """Весь outbound JSON payload (system, user, history, assistant tool_calls, tool output) санітизується перед requests.post."""
+        from server.ai.openrouter_client import CostTracker, OpenRouterClient
+
+        tracker = CostTracker(storage_path=self.usage_path)
+        client = OpenRouterClient(
+            api_key="sk-or-v1-dummy_secret_key_for_test_123456",
+            cost_tracker=tracker,
+            daily_budget_usd=5.0,
+        )
+
+        messages = [
+            {
+                "role": "system",
+                "content": "Профіль: owner@example.com, тел +380501234567, роутер 192.168.1.1, loopback 127.0.0.1, linklocal 169.254.10.20, tailscale 100.64.5.6, ipv6 fe80::1ff:fe23:4567:890a%eth0 та fd7a:115c:a1e0::1234"
+            },
+            {
+                "role": "user",
+                "content": "Мій MAC 00:11:22:33:44:55, токен Bearer eyJhbGciOiJIUzI1NiJ9.abcdef, pin=4321"
+            },
+            {
+                "role": "assistant",
+                "content": "Перевіряю бота 123456789:ABCdefGHIjklMNOpqrSTUvwxYZ1234567890 і ключ sk-or-v1-liveleak99999999",
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": "check_host",
+                            "arguments": '{"ip": "10.0.0.42", "mac": "AA:BB:CC:DD:EE:FF", "secret_token": "my_secret_val_999"}'
+                        }
+                    }
+                ]
+            },
+            {
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "name": "check_host",
+                "content": '{"host": "172.16.0.5", "email": "admin@garage.ua", "env_leak": "MY_ENV_SECRET_VAL_777"}'
+            },
+            {
+                "role": "user",
+                "content": "Що там?"
+            }
+        ]
+
+        captured_payloads = []
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            captured_payloads.append(json)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "choices": [{"message": {"role": "assistant", "content": "Все чисто."}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            }
+            return resp
+
+        with patch.dict(os.environ, {"TEST_GARAGE_API_SECRET": "MY_ENV_SECRET_VAL_777"}), \
+             patch("server.ai.openrouter_client.requests.post", side_effect=fake_post):
+            client.chat_completion(messages)
+
+        self.assertEqual(len(captured_payloads), 1)
+        raw_sent = json.dumps(captured_payloads[0], ensure_ascii=False)
+
+        forbidden_leaks = [
+            "owner@example.com",
+            "+380501234567",
+            "192.168.1.1",
+            "127.0.0.1",
+            "169.254.10.20",
+            "100.64.5.6",
+            "fe80::1ff:fe23:4567:890a",
+            "fd7a:115c:a1e0::1234",
+            "00:11:22:33:44:55",
+            "eyJhbGciOiJIUzI1NiJ9.abcdef",
+            "4321",
+            "123456789:ABCdefGHIjklMNOpqrSTUvwxYZ1234567890",
+            "sk-or-v1-liveleak99999999",
+            "10.0.0.42",
+            "AA:BB:CC:DD:EE:FF",
+            "my_secret_val_999",
+            "172.16.0.5",
+            "admin@garage.ua",
+            "MY_ENV_SECRET_VAL_777",
+        ]
+        for leak in forbidden_leaks:
+            self.assertNotIn(leak, raw_sent, f"Витік чутливих даних: {leak}")
+
+        self.assertIn("[MAC]", raw_sent)
+        self.assertIn("[LAN]", raw_sent)
+        self.assertIn("[REDACTED]", raw_sent)
+        self.assertIn("[PRIVATE]", raw_sent)
+
+    def test_conservative_cost_estimation_and_threadsafe_budget_limit(self):
+        """10 паралельних потоків при малому daily_budget_usd ніколи не перевищують добовий ліміт."""
+        import threading
+
+        from server.ai.openrouter_client import (
+            PRICING_IS_APPROXIMATE,
+            PRICING_SAFETY_MULTIPLIER,
+            CostTracker,
+            OpenRouterBudgetExceededError,
+            OpenRouterClient,
+        )
+
+        self.assertTrue(PRICING_IS_APPROXIMATE)
+        self.assertEqual(PRICING_SAFETY_MULTIPLIER, 1.25)
+
+        tracker = CostTracker(storage_path=self.usage_path)
+        stats = tracker.get_today_stats()
+        self.assertTrue(stats.get("pricing_approximate"))
+
+        # Оцінка має враховувати max_tokens * 1.25 та найдорожчу модель між primary і fallback
+        est_cheap = tracker.estimate_conservative_cost(
+            model="google/gemini-2.5-flash-lite",
+            messages=[{"role": "user", "content": "Привіт"}],
+            max_tokens=400,
+            fallback_model="google/gemini-2.5-flash-lite",
+        )
+        est_with_expensive_fb = tracker.estimate_conservative_cost(
+            model="google/gemini-2.5-flash-lite",
+            messages=[{"role": "user", "content": "Привіт"}],
+            max_tokens=400,
+            fallback_model="google/gemini-2.5-pro",
+        )
+        self.assertGreater(est_with_expensive_fb, est_cheap)
+
+        # Бюджет на ~2 запити (кожен оцінюється ~0.00155 USD при max_tokens=400 і gemini-3-flash-preview)
+        daily_budget = 0.0035
+        client = OpenRouterClient(
+            api_key="sk-or-v1-test_concurrent",
+            model="google/gemini-3-flash-preview",
+            max_tokens=400,
+            daily_budget_usd=daily_budget,
+            cost_tracker=tracker,
+        )
+
+        success_count = 0
+        budget_err_count = 0
+        count_lock = threading.Lock()
+        barrier = threading.Barrier(10)
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            time.sleep(0.03)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {
+                "choices": [{"message": {"role": "assistant", "content": "OK"}}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 300},
+            }
+            return resp
+
+        def worker():
+            nonlocal success_count, budget_err_count
+            barrier.wait()
+            try:
+                client.send_chat_completion([{"role": "user", "content": "Тест гонки"}])
+                with count_lock:
+                    success_count += 1
+            except OpenRouterBudgetExceededError:
+                with count_lock:
+                    budget_err_count += 1
+
+        with patch("server.ai.openrouter_client.requests.post", side_effect=fake_post):
+            threads = [threading.Thread(target=worker) for _ in range(10)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+
+        final_stats = tracker.get_today_stats()
+        self.assertGreaterEqual(success_count, 1)
+        self.assertGreaterEqual(budget_err_count, 1)
+        self.assertEqual(success_count + budget_err_count, 10)
+        self.assertLessEqual(
+            final_stats["total_cost_usd"] + final_stats["reserved_usd"],
+            daily_budget + 1e-6,
+        )
+
+    def test_voice_session_id_persistence_across_restart(self):
+        """Короткий аліас 'voice' мапиться в DEFAULT_VOICE_SESSION_ID і відновлюється після рестарту SessionManager."""
+        from server.ai.session_manager import (
+            DEFAULT_VOICE_SESSION_ID,
+            SessionManager,
+            is_safe_session_id,
+        )
+
+        self.assertEqual(DEFAULT_VOICE_SESSION_ID, "voice_assistant")
+        self.assertTrue(is_safe_session_id(DEFAULT_VOICE_SESSION_ID))
+
+        sm1 = SessionManager(storage_path=self.sessions_path)
+        sc = sm1.get_or_create_session("voice")
+        self.assertEqual(sc.session_id, DEFAULT_VOICE_SESSION_ID)
+        sc.add_simple_turn("Яка температура в підвалі?", "У підвалі 16 градусів.")
+        sm1.save_to_disk()
+
+        # Емуляція старого запису з ключем "voice" на диску
+        raw = json.loads(self.sessions_path.read_text(encoding="utf-8"))
+        self.assertIn(DEFAULT_VOICE_SESSION_ID, raw)
+        legacy_payload = {"voice": raw[DEFAULT_VOICE_SESSION_ID]}
+        legacy_payload["voice"]["session_id"] = "voice"
+        self.sessions_path.write_text(json.dumps(legacy_payload, ensure_ascii=False), encoding="utf-8")
+
+        # Рестарт SessionManager
+        sm2 = SessionManager(storage_path=self.sessions_path)
+        restored = sm2.get_or_create_session("voice")
+        self.assertEqual(restored.session_id, DEFAULT_VOICE_SESSION_ID)
+        msgs = restored.get_messages()
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0]["content"], "Яка температура в підвалі?")
+        self.assertEqual(msgs[1]["content"], "У підвалі 16 градусів.")
+
+    def test_multi_round_dependent_tool_calls_persisted_in_exact_order(self):
+        """Багатораундові залежні tool_calls зберігаються у tool_rounds, перезавантажуються з диска і проходять валідацію."""
+        from server.ai.manager import AIManager
+        from server.ai.openrouter_client import CostTracker, OpenRouterClient
+        from server.ai.session_manager import SessionManager, validate_openrouter_messages
+
+        sm1 = SessionManager(storage_path=self.sessions_path)
+        tracker = CostTracker(storage_path=self.usage_path)
+        client = OpenRouterClient(api_key="sk-or-v1-test_multi_round", cost_tracker=tracker)
+
+        mock_dispatcher = MagicMock()
+
+        def exec_tool(name, args, session_id=None):
+            if name == "get_climate_history":
+                return {"success": True, "floor": args.get("floor"), "temp": 14.5, "humidity": 78}
+            if name == "control_device":
+                return {"success": True, "device": args.get("device"), "action": args.get("action"), "message": "Витяжку увімкнено"}
+            return {"success": False}
+
+        mock_dispatcher.execute.side_effect = exec_tool
+
+        ai = AIManager(session_mgr=sm1, openrouter_cli=client)
+        ai.set_tool_dispatcher(mock_dispatcher)
+
+        # Раунд 1: клімат -> Раунд 2 (залежить від результату Раунду 1): витяжка -> Раунд 3: фінальна відповідь
+        round_responses = [
+            {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_r1",
+                            "type": "function",
+                            "function": {"name": "get_climate_history", "arguments": '{"floor": "basement", "hours": 1}'}
+                        }]
+                    }
+                }],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 20},
+            },
+            {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": "call_r2",
+                            "type": "function",
+                            "function": {"name": "control_device", "arguments": '{"device": "fan", "action": "on"}'}
+                        }]
+                    }
+                }],
+                "usage": {"prompt_tokens": 80, "completion_tokens": 20},
+            },
+            {
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "Вологість у підвалі 78%, тому я увімкнув витяжку."
+                    }
+                }],
+                "usage": {"prompt_tokens": 110, "completion_tokens": 25},
+            },
+        ]
+
+        with patch.object(client, "send_chat_completion", side_effect=round_responses):
+            reply = ai.chat("Перевір підвал і за потреби увімкни витяжку", session_id="web_multi_round_01")
+
+        self.assertIn("увімкнув витяжку", reply)
+
+        # Рестарт SessionManager з диска
+        sm2 = SessionManager(storage_path=self.sessions_path)
+        restored_sc = sm2.get_or_create_session("web_multi_round_01")
+        msgs = restored_sc.get_messages()
+
+        ok, err = validate_openrouter_messages(msgs)
+        self.assertTrue(ok, f"Послідовність після рестарту невалідна: {err}")
+
+        # Точний порядок: user -> assistant(call_r1) -> tool(call_r1) -> assistant(call_r2) -> tool(call_r2) -> assistant(final)
+        self.assertEqual([m["role"] for m in msgs], ["user", "assistant", "tool", "assistant", "tool", "assistant"])
+        self.assertEqual(msgs[1]["tool_calls"][0]["id"], "call_r1")
+        self.assertEqual(msgs[2]["tool_call_id"], "call_r1")
+        self.assertEqual(msgs[3]["tool_calls"][0]["id"], "call_r2")
+        self.assertEqual(msgs[4]["tool_call_id"], "call_r2")
+        self.assertEqual(msgs[5]["content"], "Вологість у підвалі 78%, тому я увімкнув витяжку.")
+
+
 if __name__ == "__main__":
     unittest.main()

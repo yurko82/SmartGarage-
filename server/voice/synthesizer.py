@@ -72,8 +72,7 @@ class VoiceSynthesizer:
 
         if hasattr(self.manager, "speak_locally"):
             try:
-                self.manager.speak_locally(text)
-                return True
+                return bool(self.manager.speak_locally(text, wait=True))
             except Exception as e:
                 logger.error(f"Помилка fallback speak_locally: {e}")
         return False

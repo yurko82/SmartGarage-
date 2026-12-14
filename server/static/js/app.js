@@ -223,6 +223,182 @@ document.addEventListener('DOMContentLoaded', () => {
             });
     }
 
+    // --- INVERTER WIDGET ---
+    const refreshInverterBtn = document.getElementById('refreshInverterBtn');
+
+    function renderInverterStatus(inv) {
+        const onlineBadge = document.getElementById('invOnlineBadge');
+        const gridBadge = document.getElementById('invGridBadge');
+        const batText = document.getElementById('invBatText');
+        const batBar = document.getElementById('invBatBar');
+        const pvPower = document.getElementById('invPvPower');
+        const loadPower = document.getElementById('invLoadPower');
+        const chargeDischarge = document.getElementById('invChargeDischarge');
+        const invTemp = document.getElementById('invTemp');
+        const subStatus = document.getElementById('invSubStatus');
+        if (!onlineBadge) return;
+
+        const isEnabled = !inv || inv.enabled !== false;
+        const isOnline = Boolean(inv && inv.online);
+
+        if (!inv || !isEnabled) {
+            onlineBadge.textContent = 'Вимкнено';
+            onlineBadge.className = 'val-badge';
+            if (gridBadge) {
+                gridBadge.textContent = 'Мережа 220В: --';
+                gridBadge.className = 'val-badge';
+            }
+            if (batText) batText.textContent = '-- % (-- В)';
+            if (batBar) {
+                batBar.style.width = '0%';
+                batBar.className = 'inverter-progress-fill';
+            }
+            if (pvPower) pvPower.textContent = '-- Вт';
+            if (loadPower) loadPower.textContent = '-- Вт';
+            if (chargeDischarge) {
+                chargeDischarge.textContent = '-- Вт';
+                chargeDischarge.className = 'val-badge';
+            }
+            if (invTemp) invTemp.textContent = '-- °C';
+            if (subStatus) subStatus.textContent = (inv && inv.error) ? inv.error : 'Моніторинг інвертора вимкнено';
+            return;
+        }
+
+        if (!isOnline) {
+            onlineBadge.textContent = 'Офлайн';
+            onlineBadge.className = 'val-badge danger';
+            if (gridBadge) {
+                gridBadge.textContent = 'Мережа 220В: Невідомо';
+                gridBadge.className = 'val-badge';
+            }
+            if (batText) batText.textContent = '-- % (-- В)';
+            if (batBar) {
+                batBar.style.width = '0%';
+                batBar.className = 'inverter-progress-fill';
+            }
+            if (pvPower) pvPower.textContent = '-- Вт';
+            if (loadPower) loadPower.textContent = '-- Вт';
+            if (chargeDischarge) {
+                chargeDischarge.textContent = '-- Вт';
+                chargeDischarge.className = 'val-badge';
+            }
+            if (invTemp) invTemp.textContent = '-- °C';
+            if (subStatus) subStatus.textContent = inv.error || inv.status_text || 'Немає зв\'язку з інвертором';
+            return;
+        }
+
+        onlineBadge.textContent = 'Онлайн';
+        onlineBadge.className = 'val-badge active';
+
+        if (gridBadge) {
+            if (inv.grid_available) {
+                const gv = (inv.grid_voltage !== null && inv.grid_voltage !== undefined)
+                    ? ` (${Number(inv.grid_voltage).toFixed(1)} В)` : '';
+                gridBadge.textContent = `Мережа 220В: Є${gv}`;
+                gridBadge.className = 'val-badge active';
+            } else {
+                gridBadge.textContent = 'Мережа 220В: Відсутня ⚠️';
+                gridBadge.className = 'val-badge danger';
+            }
+        }
+
+        const hasSoc = inv.battery_soc !== null && inv.battery_soc !== undefined;
+        const socVal = hasSoc ? Math.max(0, Math.min(100, Number(inv.battery_soc))) : 0;
+        const socStr = hasSoc ? `${Math.round(socVal)}%` : '-- %';
+        const batVStr = (inv.battery_voltage !== null && inv.battery_voltage !== undefined)
+            ? `${Number(inv.battery_voltage).toFixed(1)} В` : '-- В';
+        if (batText) batText.textContent = `${socStr} (${batVStr})`;
+        if (batBar) {
+            batBar.style.width = hasSoc ? `${socVal}%` : '0%';
+            let barClass = 'inverter-progress-fill';
+            const isDischarging = Number(inv.discharge_power || 0) > 0;
+            if (hasSoc && (inv.low_battery || socVal <= 20)) {
+                barClass += ' low';
+            } else if (hasSoc && socVal <= 50) {
+                barClass += ' medium';
+            } else if (isDischarging) {
+                barClass += ' discharging';
+            }
+            batBar.className = barClass;
+        }
+
+        if (pvPower) {
+            if (inv.pv1_power !== null && inv.pv1_power !== undefined || inv.pv2_power !== null && inv.pv2_power !== undefined) {
+                const totalPv = Number(inv.pv1_power || 0) + Number(inv.pv2_power || 0);
+                pvPower.textContent = `${totalPv} Вт`;
+                pvPower.className = totalPv > 0 ? 'val-badge active' : 'val-badge';
+                pvPower.title = `PV1: ${inv.pv1_power ?? 0} Вт, PV2: ${inv.pv2_power ?? 0} Вт`;
+            } else {
+                pvPower.textContent = '-- Вт';
+                pvPower.className = 'val-badge';
+            }
+        }
+
+        if (loadPower) {
+            if (inv.eps_power !== null && inv.eps_power !== undefined) {
+                loadPower.textContent = `${Number(inv.eps_power)} Вт`;
+            } else {
+                loadPower.textContent = '-- Вт';
+            }
+        }
+
+        if (chargeDischarge) {
+            const chg = Number(inv.charge_power || 0);
+            const dchg = Number(inv.discharge_power || 0);
+            if (chg > 0) {
+                chargeDischarge.textContent = `+${chg} Вт (заряд)`;
+                chargeDischarge.className = 'val-badge active';
+            } else if (dchg > 0) {
+                chargeDischarge.textContent = `-${dchg} Вт (розряд)`;
+                chargeDischarge.className = 'val-badge warning';
+            } else if (inv.charge_power !== null || inv.discharge_power !== null) {
+                chargeDischarge.textContent = '0 Вт';
+                chargeDischarge.className = 'val-badge';
+            } else {
+                chargeDischarge.textContent = '-- Вт';
+                chargeDischarge.className = 'val-badge';
+            }
+        }
+
+        if (invTemp) {
+            const tempVal = inv.temp_inner ?? inv.temp_rad1 ?? inv.temp_rad2;
+            if (tempVal !== null && tempVal !== undefined) {
+                invTemp.textContent = `${tempVal} °C`;
+                invTemp.title = `Всередині: ${inv.temp_inner ?? '--'}°C, Радіатор 1: ${inv.temp_rad1 ?? '--'}°C, Радіатор 2: ${inv.temp_rad2 ?? '--'}°C`;
+            } else {
+                invTemp.textContent = '-- °C';
+            }
+        }
+
+        if (subStatus) {
+            const statusLabel = inv.status_text || 'Робота в нормі';
+            let timeLabel = '';
+            if (inv.last_updated_iso) {
+                const parsed = new Date(inv.last_updated_iso);
+                if (!Number.isNaN(parsed.getTime())) {
+                    timeLabel = ` • ${parsed.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+                }
+            }
+            subStatus.textContent = `${statusLabel}${timeLabel}`;
+        }
+    }
+
+    if (refreshInverterBtn) {
+        refreshInverterBtn.addEventListener('click', () => {
+            refreshInverterBtn.disabled = true;
+            const req = (window.GarageAPI && typeof window.GarageAPI.getInverter === 'function')
+                ? window.GarageAPI.getInverter(true)
+                : fetch('/api/inverter?refresh=1').then(r => r.json());
+            req.then(data => {
+                if (data) {
+                    renderInverterStatus(data.inverter || data);
+                }
+            }).catch(() => {}).finally(() => {
+                refreshInverterBtn.disabled = false;
+            });
+        });
+    }
+
     // --- TELEMETRY CHECK ---
     function updateTelemetry() {
         fetch('/api/garage/state')
@@ -359,6 +535,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     updateSpeakerStatus();
                     updateProjectorStatus();
+                    renderInverterStatus(s.inverter);
                 }
             })
             .catch(() => {});
@@ -386,6 +563,14 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
 
                     const ctx = canvas.getContext('2d');
+                    const tempGradient = ctx.createLinearGradient(0, 0, 0, 280);
+                    tempGradient.addColorStop(0, 'rgba(0, 229, 255, 0.30)');
+                    tempGradient.addColorStop(1, 'rgba(0, 229, 255, 0.01)');
+
+                    const humGradient = ctx.createLinearGradient(0, 0, 0, 280);
+                    humGradient.addColorStop(0, 'rgba(255, 179, 0, 0.22)');
+                    humGradient.addColorStop(1, 'rgba(255, 179, 0, 0.01)');
+
                     telemetryChart = new Chart(ctx, {
                         type: 'line',
                         data: {
@@ -394,9 +579,12 @@ document.addEventListener('DOMContentLoaded', () => {
                                 {
                                     label: 'Температура (°C)',
                                     data: temps,
-                                    borderColor: '#38bdf8',
-                                    backgroundColor: 'rgba(56, 189, 248, 0.15)',
-                                    borderWidth: 2,
+                                    borderColor: '#00e5ff',
+                                    backgroundColor: tempGradient,
+                                    pointBackgroundColor: '#38f6ff',
+                                    pointBorderColor: '#030b10',
+                                    pointHoverRadius: 5,
+                                    borderWidth: 2.2,
                                     tension: 0.35,
                                     fill: true,
                                     yAxisID: 'y'
@@ -404,8 +592,11 @@ document.addEventListener('DOMContentLoaded', () => {
                                 {
                                     label: 'Вологість (%)',
                                     data: hums,
-                                    borderColor: '#22c55e',
-                                    backgroundColor: 'rgba(34, 197, 94, 0.1)',
+                                    borderColor: '#ffb300',
+                                    backgroundColor: humGradient,
+                                    pointBackgroundColor: '#ffd54f',
+                                    pointBorderColor: '#030b10',
+                                    pointHoverRadius: 5,
                                     borderWidth: 2,
                                     tension: 0.35,
                                     fill: true,
@@ -422,27 +613,35 @@ document.addEventListener('DOMContentLoaded', () => {
                             },
                             scales: {
                                 x: {
-                                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                                    ticks: { color: '#94a3b8' }
+                                    grid: { color: 'rgba(0, 229, 255, 0.09)' },
+                                    ticks: { color: '#8ecae0' }
                                 },
                                 y: {
                                     type: 'linear',
                                     display: true,
                                     position: 'left',
-                                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                                    ticks: { color: '#38bdf8' }
+                                    grid: { color: 'rgba(0, 229, 255, 0.09)' },
+                                    ticks: { color: '#00e5ff' }
                                 },
                                 y1: {
                                     type: 'linear',
                                     display: true,
                                     position: 'right',
                                     grid: { drawOnChartArea: false },
-                                    ticks: { color: '#22c55e' }
+                                    ticks: { color: '#ffb300' }
                                 }
                             },
                             plugins: {
                                 legend: {
-                                    labels: { color: '#f8fafc', font: { size: 12 } }
+                                    labels: { color: '#ecfeff', font: { size: 12 } }
+                                },
+                                tooltip: {
+                                    backgroundColor: 'rgba(4, 17, 25, 0.94)',
+                                    titleColor: '#ecfeff',
+                                    bodyColor: '#8ecae0',
+                                    borderColor: 'rgba(0, 229, 255, 0.48)',
+                                    borderWidth: 1,
+                                    padding: 10
                                 }
                             }
                         }
@@ -478,6 +677,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (sidebarJblBadge) {
                         sidebarJblBadge.textContent = isConnected ? spkName : 'Відключено';
                         sidebarJblBadge.className = isConnected ? 'badge badge-accent' : 'badge';
+                    }
+                    if (window.SmartGarageHUD && typeof window.SmartGarageHUD.setEqualizerActive === 'function') {
+                        window.SmartGarageHUD.setEqualizerActive(Boolean(s.playing));
                     }
                     if (jblOnlineBadge) {
                         jblOnlineBadge.textContent = isConnected ? `● ${spkName} Підключено` : `○ ${spkName} Відключено`;
@@ -1621,6 +1823,21 @@ document.addEventListener('DOMContentLoaded', () => {
             if (typeof onEnded === 'function') onEnded();
         };
 
+        let lastBrowserTtsNoticeAt = window._sgLastBrowserTtsNoticeAt || 0;
+        const notifyBrowserTtsFallback = () => {
+            const label = ttsToggleBtn ? ttsToggleBtn.querySelector('.tts-label') : null;
+            if (label) {
+                label.textContent = 'Озвучення: Браузер (резерв)';
+                label.title = 'Серверне озвучення недоступне — використовується браузерний speechSynthesis';
+            }
+            const nowTs = Date.now();
+            if (nowTs - lastBrowserTtsNoticeAt > 30000) {
+                lastBrowserTtsNoticeAt = nowTs;
+                window._sgLastBrowserTtsNoticeAt = nowTs;
+                appendEntry('system', 'Серверне озвучення недоступне — використано резервний синтез браузера (speechSynthesis).');
+            }
+        };
+
         const ttsUrl = '/api/voice/tts?text=' + encodeURIComponent(clean);
         fetch(ttsUrl)
             .then(res => {
@@ -1631,6 +1848,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 const isFallback = res.headers.get('X-TTS-Fallback') === 'true';
                 if (isFallback) {
                     console.info(`[TTS] Використано серверний fallback: ${provider}`);
+                }
+                const label = ttsToggleBtn ? ttsToggleBtn.querySelector('.tts-label') : null;
+                if (label && ttsEnabled) {
+                    label.textContent = 'Озвучення: Увімк';
+                    label.title = '';
                 }
                 return res.blob();
             })
@@ -1643,11 +1865,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 currentTtsAudioApp.onended = fireEnded;
                 currentTtsAudioApp.onerror = () => {
                     console.warn('Audio playback error, fallback to browser synthesis');
+                    notifyBrowserTtsFallback();
                     playBrowserSpeechSynthesisApp(clean, fireEnded);
                 };
                 currentTtsAudioApp.play().catch(playErr => {
                     console.warn('[TTS] Autoplay blocked or playback prevented by browser:', playErr.message);
                     if ('speechSynthesis' in window) {
+                        notifyBrowserTtsFallback();
                         playBrowserSpeechSynthesisApp(clean, fireEnded);
                     } else {
                         fetch('/api/voice/speak', {
@@ -1662,6 +1886,7 @@ document.addEventListener('DOMContentLoaded', () => {
             .catch(err => {
                 console.warn('[TTS] Серверний синтез недоступний:', err.message);
                 if ('speechSynthesis' in window) {
+                    notifyBrowserTtsFallback();
                     playBrowserSpeechSynthesisApp(clean, fireEnded);
                 } else {
                     // Якщо браузер не має speechSynthesis, передаємо на Bluetooth/PipeWire сервера

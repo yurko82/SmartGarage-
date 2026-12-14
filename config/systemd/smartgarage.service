@@ -4,15 +4,12 @@ After=network.target network-online.target
 
 [Service]
 Type=simple
-User=%u
-Group=%u
-SupplementaryGroups=dialout
 WorkingDirectory=%h/AI/SmartGarage
 Environment="PYTHONPATH=%h/AI/SmartGarage"
 Environment="PYTHONUNBUFFERED=1"
-ExecStart=%h/AI/sg-venv/bin/python -m server.webapp
+ExecStart=%h/AI/SmartGarage/scripts/run_server.sh
 Restart=always
 RestartSec=3
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target

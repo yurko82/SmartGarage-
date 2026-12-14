@@ -194,21 +194,29 @@ def build_sensor_payload(
     }
 
 
-def merge_sensor_readings(primary_reading: dict[str, Any], secondary_reading: dict[str, Any]) -> dict[str, Any]:
+def merge_sensor_readings(primary_reading: dict[str, Any], secondary_reading: dict[str, Any], now: float | None = None) -> dict[str, Any]:
     """
     Merge readings from two different transport channels (e.g. host BLE direct vs ESP32 BLE bridge).
     Guarantees:
     - Fresher successful measurement ALWAYS wins.
+    - Future timestamps (> now + 60) are rejected and never beat valid readings.
     - A failed / offline update does NOT overwrite a fresher online reading.
     """
-    ts1 = primary_reading.get("last_updated") or 0
-    ts2 = secondary_reading.get("last_updated") or 0
+    cur = now if now is not None else time.time()
+    raw_ts1 = primary_reading.get("sample_timestamp") or primary_reading.get("last_updated") or 0
+    raw_ts2 = secondary_reading.get("sample_timestamp") or secondary_reading.get("last_updated") or 0
+
+    ts1_future = bool(raw_ts1 and float(raw_ts1) > cur + 60)
+    ts2_future = bool(raw_ts2 and float(raw_ts2) > cur + 60)
+
+    ts1 = 0 if ts1_future else float(raw_ts1 or 0)
+    ts2 = 0 if ts2_future else float(raw_ts2 or 0)
 
     has_temp1 = primary_reading.get("last_known_temperature") is not None
     has_temp2 = secondary_reading.get("last_known_temperature") is not None
 
-    online1 = primary_reading.get("online", False)
-    online2 = secondary_reading.get("online", False)
+    online1 = bool(primary_reading.get("online", False)) and not ts1_future
+    online2 = bool(secondary_reading.get("online", False)) and not ts2_future
 
     # 1. If one reading is online and fresh while other is not: online wins
     if online1 and not online2:
@@ -216,13 +224,15 @@ def merge_sensor_readings(primary_reading: dict[str, Any], secondary_reading: di
     if online2 and not online1:
         return secondary_reading
 
-    # 2. Both online or both offline: compare timestamps
+    # 2. Both online or both offline: compare valid timestamps
     if ts2 > ts1 and has_temp2:
         return secondary_reading
     if ts1 > ts2 and has_temp1:
         return primary_reading
 
-    # 3. Fallback: whichever has a temperature reading
-    if has_temp2 and not has_temp1:
+    # 3. Fallback: whichever has a valid non-future temperature reading
+    if has_temp2 and not ts2_future and (not has_temp1 or ts1_future):
         return secondary_reading
+    if has_temp1 and not ts1_future:
+        return primary_reading
     return primary_reading

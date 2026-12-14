@@ -653,3 +653,299 @@ class TestHermeticityAndNoPII:
         prompt = up.get_summary_prompt()
         assert "Юрій" not in prompt
         assert "Власник" in prompt
+
+
+# ==============================================================================
+# 6. Audit: Telemetry Freshness, Voice Session ID & MQTT Bridge Credentials
+# ==============================================================================
+
+
+class TestTelemetryFreshnessVoiceAndMqttAudit:
+    def test_telemetry_db_rejects_future_and_duplicate_samples(self, tmp_path):
+        import sqlite3
+
+        db_path = tmp_path / "telemetry_audit.db"
+        db = TelemetryDB(db_path=str(db_path))
+        now = time.time()
+
+        # Майбутній timestamp (> now + 60s) має бути відхилений
+        assert db.record(floor="basement", temperature=18.2, humidity=55.0, sample_timestamp=now + 120.0) is False
+
+        # Перший валідний вимір приймається
+        ts1 = now - 30.0
+        assert db.record(floor="basement", temperature=18.2, humidity=55.0, sample_timestamp=ts1) is True
+
+        # Повторний запис з тим самим або старішим sample_timestamp відхиляється
+        assert db.record(floor="basement", temperature=18.2, humidity=55.0, sample_timestamp=ts1) is False
+        assert db.record(floor="basement", temperature=19.0, humidity=56.0, sample_timestamp=ts1 - 5.0) is False
+
+        # Запис у межах < 1.0с з тими ж значеннями теж відхиляється
+        assert db.record(floor="basement", temperature=18.2, humidity=55.0, sample_timestamp=ts1 + 0.5) is False
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM climate_history WHERE floor = 'basement'").fetchone()[0]
+            assert count == 1
+        finally:
+            conn.close()
+
+    def test_core_get_floors_telemetry_and_context_stale_offline_separation(self, tmp_path, monkeypatch):
+        from server.core.core import SmartGarage
+
+        monkeypatch.setenv("SMARTGARAGE_DATA_DIR", str(tmp_path / "sg_audit_core"))
+        garage = SmartGarage(start_workers=False)
+
+        sample_ts = time.time() - 3600.0
+        assert garage.telemetry_db.record(
+            floor="floor1",
+            temperature=17.5,
+            humidity=62.0,
+            sample_timestamp=sample_ts,
+        ) is True
+
+        # Імітуємо відсутність живих даних від сенсорів / ESP32
+        monkeypatch.setattr(garage.bt_sensors, "get_telemetry", lambda: {"floors": {}})
+        monkeypatch.setattr(garage.esp32, "get_telemetry", lambda: {"online": False, "floors": {}})
+
+        floors = garage.get_floors_telemetry()
+        assert "floor1" in floors
+        f1 = floors["floor1"]
+        assert f1["current_temperature"] is None
+        assert f1["last_known_temperature"] == 17.5
+        assert f1["online"] is False
+        assert f1["status"] == "stale"
+
+        snapshot = garage.get_context_snapshot()
+        assert "(застарілі дані / офлайн)" in snapshot
+
+    def test_mqtt_bridge_requires_password_unless_allow_anonymous(self, monkeypatch):
+        import pytest
+
+        from server.services.mqtt_bridge import SmartGarageMQTTBridge, load_mqtt_credentials
+
+        monkeypatch.delenv("MQTT_PASSWORD", raising=False)
+        monkeypatch.delenv("MQTT_ALLOW_ANONYMOUS", raising=False)
+
+        with pytest.raises(ValueError) as exc_empty:
+            load_mqtt_credentials(cfg={})
+        assert ".env" in str(exc_empty.value)
+        assert "scripts/provision_mosquitto.sh" in str(exc_empty.value)
+
+        monkeypatch.setenv("MQTT_PASSWORD", "YOUR_MQTT_PASSWORD")
+        with pytest.raises(ValueError):
+            load_mqtt_credentials(cfg={})
+
+        bridge_no_pwd = SmartGarageMQTTBridge(password=None, allow_anonymous=False)
+        with pytest.raises(ValueError):
+            bridge_no_pwd.validate_credentials()
+
+        # Якщо MQTT_ALLOW_ANONYMOUS=true — дозволяється без пароля
+        monkeypatch.setenv("MQTT_ALLOW_ANONYMOUS", "true")
+        monkeypatch.delenv("MQTT_PASSWORD", raising=False)
+        user, pwd, allow_anon = load_mqtt_credentials(cfg={})
+        assert allow_anon is True
+        assert pwd is None
+
+        # Валідний пароль проходить без помилок
+        monkeypatch.setenv("MQTT_ALLOW_ANONYMOUS", "false")
+        monkeypatch.setenv("MQTT_PASSWORD", "Str0ngPass!23")
+        user, pwd, allow_anon = load_mqtt_credentials(cfg={})
+        assert allow_anon is False
+        assert pwd == "Str0ngPass!23"
+
+    def test_process_voice_command_uses_voice_assistant_session_id(self, tmp_path, monkeypatch):
+        from server.core.core import SmartGarage
+
+        monkeypatch.setenv("SMARTGARAGE_DATA_DIR", str(tmp_path / "sg_voice_session"))
+        garage = SmartGarage(start_workers=False)
+
+        captured = {}
+
+        def _fake_execute(text, session_id="default"):
+            captured["text"] = text
+            captured["session_id"] = session_id
+            return "Все гаразд"
+
+        monkeypatch.setattr(garage.router, "execute", _fake_execute)
+        reply = garage.process_voice_command("яка температура в гаражі")
+        assert reply == "Все гаразд"
+        assert captured["session_id"] == "voice_assistant"
+
+
+# ==============================================================================
+# 8. Інтеграція інвертора в GarageCore та TelegramBot
+# ==============================================================================
+
+
+class TestInverterCoreAndTelegramIntegration:
+    @staticmethod
+    def _sample_inverter_state(**overrides) -> dict:
+        base = {
+            "enabled": True,
+            "online": True,
+            "error": None,
+            "grid_available": True,
+            "low_battery": False,
+            "low_battery_pct": 20,
+            "status": 0x0C,
+            "status_text": "Сонце + заряд АКБ",
+            "pv1_voltage": 310.5,
+            "pv2_voltage": 295.0,
+            "battery_voltage": 53.2,
+            "battery_soc": 82,
+            "pv1_power": 1200,
+            "pv2_power": 800,
+            "charge_power": 1400,
+            "discharge_power": 0,
+            "grid_voltage": 228.4,
+            "grid_freq": 50.0,
+            "inv_power": 0,
+            "rec_power": 0,
+            "eps_voltage": 228.4,
+            "eps_freq": 50.0,
+            "eps_power": 600,
+            "grid_to_user_power": 0,
+            "user_to_grid_power": 0,
+            "temp_inner": 34,
+            "temp_rad1": 31,
+            "temp_rad2": 32,
+            "dongle_sn": "BA12345678",
+            "inverter_sn": "1234567890",
+            "last_updated": 1765630000.0,
+            "last_updated_iso": "2026-12-13T17:40:00+02:00",
+        }
+        base.update(overrides)
+        return base
+
+    def test_core_get_inverter_status_and_snapshot_with_mock(self, tmp_path, monkeypatch):
+        from server.core.core import SmartGarage
+
+        monkeypatch.setenv("SMARTGARAGE_DATA_DIR", str(tmp_path / "sg_inv_core"))
+        garage = SmartGarage(start_workers=False)
+
+        mock_inv = MagicMock()
+        mock_inv.enabled = True
+        mock_inv.get_status.return_value = self._sample_inverter_state()
+        garage.inverter = mock_inv
+
+        st = garage.get_inverter_status(refresh=True)
+        mock_inv.get_status.assert_called_once_with(refresh=True)
+        assert st["online"] is True
+        assert st["battery_soc"] == 82
+        assert st["grid_available"] is True
+
+        snapshot = garage.get_context_snapshot()
+        assert "Інвертор: онлайн" in snapshot
+        assert "82%" in snapshot
+        assert "228.4 В" in snapshot
+
+        # Перевірка shutdown() зупиняє інвертор
+        garage.shutdown()
+        mock_inv.stop.assert_called_once()
+
+        # Перевірка fallback коли inverter is None
+        garage.inverter = None
+        fallback = garage.get_inverter_status(refresh=False)
+        assert fallback["enabled"] is False
+        assert fallback["online"] is False
+        assert fallback["grid_available"] is False
+
+    def test_core_inverter_alerts_grid_and_low_battery_hysteresis(self, tmp_path, monkeypatch):
+        from server.core.core import SmartGarage
+
+        monkeypatch.setenv("SMARTGARAGE_DATA_DIR", str(tmp_path / "sg_inv_alerts"))
+        garage = SmartGarage(start_workers=False)
+        sent_messages: list[str] = []
+        monkeypatch.setattr(garage.telegram, "notify_admin", lambda text: sent_messages.append(text))
+
+        # 1. Початковий стан не генерує спаму
+        assert garage.evaluate_inverter_alerts(self._sample_inverter_state(grid_available=True, battery_soc=80)) == []
+        assert sent_messages == []
+
+        # 2. Зникла мережа 220В -> сповіщення
+        alerts_off = garage.evaluate_inverter_alerts(
+            self._sample_inverter_state(grid_available=False, grid_voltage=0.0, battery_soc=78)
+        )
+        assert len(alerts_off) == 1
+        assert "Зникла мережа 220В" in alerts_off[0]
+
+        # Повторний такий самий стан не дублює
+        assert garage.evaluate_inverter_alerts(
+            self._sample_inverter_state(grid_available=False, grid_voltage=0.0, battery_soc=75)
+        ) == []
+
+        # 3. Відновлення 220В (імітуємо зсув часу > 30с для антиспаму)
+        garage._last_grid_alert_ts -= 60.0
+        alerts_on = garage.evaluate_inverter_alerts(
+            self._sample_inverter_state(grid_available=True, grid_voltage=230.0, battery_soc=76)
+        )
+        assert len(alerts_on) == 1
+        assert "Мережа 220В відновлена" in alerts_on[0]
+
+        # 4. Низький заряд АКБ <= 20% + гістерезис (+5%)
+        alerts_low = garage.evaluate_inverter_alerts(
+            self._sample_inverter_state(grid_available=True, battery_soc=18, low_battery=True, low_battery_pct=20)
+        )
+        assert len(alerts_low) == 1
+        assert "Низький заряд АКБ" in alerts_low[0]
+
+        # Підйом до 22% (< 25%) не скидає тривогу і не дублює
+        assert garage.evaluate_inverter_alerts(
+            self._sample_inverter_state(grid_available=True, battery_soc=22, low_battery=False, low_battery_pct=20)
+        ) == []
+        assert garage._low_battery_alert_active is True
+
+        # Підйом до 26% (>= 25%) скидає прапорець гістерезису
+        assert garage.evaluate_inverter_alerts(
+            self._sample_inverter_state(grid_available=True, battery_soc=26, low_battery=False, low_battery_pct=20)
+        ) == []
+        assert garage._low_battery_alert_active is False
+
+    def test_telegram_inverter_command_and_status_integration(self, tmp_path, monkeypatch):
+        cfg_file = tmp_path / "config.yaml"
+        cfg_file.write_text(
+            "telegram:\n  enabled: true\n  admin_chat_id: 777\n  admin_pin: '9876'\n",
+            encoding="utf-8",
+        )
+
+        garage = _make_dummy_garage()
+        garage.get_floors_telemetry = lambda: {"basement": {}, "floor2": {}, "floor1": {}}
+        inv_state = self._sample_inverter_state()
+        garage.get_inverter_status = MagicMock(return_value=inv_state)
+
+        bot = TelegramBot(garage, config_path=cfg_file)
+        sent: list[tuple[int, str, dict | None]] = []
+        monkeypatch.setattr(
+            bot,
+            "send_message",
+            lambda cid, text, reply_markup=None: sent.append((cid, text, reply_markup)) or True,
+        )
+
+        # Перевіряємо наявність кнопки інвертора в головній клавіатурі
+        kb = bot._get_main_keyboard()
+        flat_buttons = [btn["text"] for row in kb["keyboard"] for btn in row]
+        assert "⚡ Інвертор" in flat_buttons
+
+        # 1. Команда /inverter викликає get_inverter_status(refresh=True)
+        bot._process_update({"message": {"chat": {"id": 777}, "from": {"username": "owner"}, "text": "/inverter"}})
+        garage.get_inverter_status.assert_called_with(refresh=True)
+        assert len(sent) == 1
+        assert "Гібридний інвертор" in sent[0][1]
+        assert "82%" in sent[0][1]
+        assert "2000 Вт" in sent[0][1]
+
+        # 2. Аліас "акб" також працює
+        sent.clear()
+        bot._process_update({"message": {"chat": {"id": 777}, "from": {"username": "owner"}, "text": "акб"}})
+        assert len(sent) == 1
+        assert "Гібридний інвертор" in sent[0][1]
+
+        # 3. Команда /status включає рядок інвертора
+        sent.clear()
+        bot._process_update({"message": {"chat": {"id": 777}, "from": {"username": "owner"}, "text": "/status"}})
+        assert len(sent) == 1
+        assert "⚡ *Інвертор:*" in sent[0][1]
+        assert "220В є" in sent[0][1]
+        assert "82%" in sent[0][1]
+
+

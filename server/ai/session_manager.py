@@ -36,6 +36,19 @@ RETRY_INTENT_REGEX = re.compile(
 # Заборонені загальні та глобальні ідентифікатори сесій
 FORBIDDEN_GENERIC_IDS = {"web_console", "default", "global", "console", "all", "anonymous"}
 
+# Канонічний ідентифікатор голосової сесії (проходить is_safe_session_id)
+DEFAULT_VOICE_SESSION_ID = "voice_assistant"
+
+
+def normalize_session_id(session_id: str) -> str:
+    """Нормалізує аліаси ідентифікатора сесії (зокрема 'voice' -> DEFAULT_VOICE_SESSION_ID)."""
+    if not isinstance(session_id, str):
+        return session_id
+    clean = session_id.strip()
+    if clean == "voice":
+        return DEFAULT_VOICE_SESSION_ID
+    return clean
+
 def is_safe_session_id(session_id: str) -> bool:
     """Перевіряє валідність та безпечність ідентифікатора сесії.
     Забороняє довільні символи, загальні імена (web_console), небезпечну довжину та наявність персональних/присутніх даних.
@@ -172,12 +185,21 @@ class Turn:
     user_message: dict[str, Any]
     assistant_tool_call: dict[str, Any] | None = None
     tool_responses: list[dict[str, Any]] = field(default_factory=list)
+    tool_rounds: list[dict[str, Any]] = field(default_factory=list)
     assistant_message: dict[str, Any] = field(default_factory=dict)
 
     def to_messages(self) -> list[dict[str, Any]]:
         """Повертає валідну послідовність повідомлень для передачі в LLM."""
-        res = [self.user_message]
-        if self.assistant_tool_call:
+        res: list[dict[str, Any]] = [self.user_message]
+        if self.tool_rounds:
+            for rnd in self.tool_rounds:
+                a_msg = rnd.get("assistant_message") or rnd.get("assistant_tool_call")
+                t_resps = rnd.get("tool_responses") or []
+                if a_msg:
+                    res.append(a_msg)
+                if t_resps:
+                    res.extend(t_resps)
+        elif self.assistant_tool_call:
             res.append(self.assistant_tool_call)
             res.extend(self.tool_responses)
         if self.assistant_message:
@@ -189,17 +211,24 @@ class Turn:
             "user_message": self.user_message,
             "assistant_tool_call": self.assistant_tool_call,
             "tool_responses": self.tool_responses,
+            "tool_rounds": self.tool_rounds,
             "assistant_message": self.assistant_message,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Turn":
+        raw_rounds = data.get("tool_rounds")
+        tool_rounds = list(raw_rounds) if isinstance(raw_rounds, list) else []
         return cls(
             user_message=data.get("user_message", {}),
             assistant_tool_call=data.get("assistant_tool_call"),
             tool_responses=data.get("tool_responses", []),
+            tool_rounds=tool_rounds,
             assistant_message=data.get("assistant_message", {}),
         )
+
+
+ConversationTurn = Turn
 
 
 class SessionContext:
@@ -223,14 +252,16 @@ class SessionContext:
     def add_tool_turn(
         self,
         user_content: str,
-        assistant_tool_call_msg: dict[str, Any],
+        assistant_tool_call_msg: dict[str, Any] | None,
         tool_responses: list[dict[str, Any]],
-        final_assistant_content: str
+        final_assistant_content: str,
+        tool_rounds: list[dict[str, Any]] | None = None,
     ):
         turn = Turn(
             user_message={"role": "user", "content": user_content},
             assistant_tool_call=assistant_tool_call_msg,
             tool_responses=tool_responses,
+            tool_rounds=list(tool_rounds) if tool_rounds else [],
             assistant_message={"role": "assistant", "content": final_assistant_content}
         )
         self.turns.append(turn)
@@ -295,21 +326,23 @@ class SessionManager:
         self.load_from_disk()
 
     def get_or_create_session(self, session_id: str) -> SessionContext:
+        norm_id = normalize_session_id(session_id)
         with self._lock:
             now = time.time()
-            if session_id in self._sessions:
-                s = self._sessions[session_id]
+            if norm_id in self._sessions:
+                s = self._sessions[norm_id]
                 if now - s.last_active > self.session_ttl:
                     s.clear()
                 s.last_active = now
                 return s
-            s = SessionContext(session_id)
-            self._sessions[session_id] = s
+            s = SessionContext(norm_id)
+            self._sessions[norm_id] = s
             return s
 
     def get_pending_action(self, session_id: str) -> PendingAction | None:
+        norm_id = normalize_session_id(session_id)
         with self._lock:
-            s = self._sessions.get(session_id)
+            s = self._sessions.get(norm_id)
             if not s or not s.pending_action:
                 return None
             if s.pending_action.is_expired(self.action_ttl):
@@ -318,11 +351,13 @@ class SessionManager:
             return s.pending_action
 
     def set_pending_action(self, session_id: str, action: PendingAction):
+        norm_id = normalize_session_id(session_id)
         with self._lock:
-            s = self._sessions.get(session_id)
+            s = self._sessions.get(norm_id)
             if not s:
-                s = SessionContext(session_id)
-                self._sessions[session_id] = s
+                s = SessionContext(norm_id)
+                self._sessions[norm_id] = s
+            action.session_id = norm_id
             s.pending_action = action
             s.last_active = time.time()
         self.save_to_disk()
@@ -387,9 +422,10 @@ class SessionManager:
         return action
 
     def clear_session(self, session_id: str):
+        norm_id = normalize_session_id(session_id)
         with self._lock:
-            if session_id in self._sessions:
-                self._sessions[session_id].clear()
+            if norm_id in self._sessions:
+                self._sessions[norm_id].clear()
         self.save_to_disk()
 
     def reset_all(self):
@@ -414,15 +450,21 @@ class SessionManager:
             now = time.time()
             loaded: dict[str, SessionContext] = {}
             for sid, sdata in data.items():
-                if not is_safe_session_id(sid):
+                norm_sid = normalize_session_id(sid)
+                if not is_safe_session_id(norm_sid):
                     continue
                 sc = SessionContext.from_dict(sdata)
+                sc.session_id = norm_sid
+                if sc.pending_action:
+                    sc.pending_action.session_id = norm_sid
                 # Відсіюємо повністю застарілі сесії
                 if now - sc.last_active <= self.session_ttl:
                     # Якщо pending_action застаріла, скидаємо її
                     if sc.pending_action and sc.pending_action.is_expired(self.action_ttl):
                         sc.pending_action = None
-                    loaded[sid] = sc
+                    existing = loaded.get(norm_sid)
+                    if not existing or sc.last_active >= existing.last_active:
+                        loaded[norm_sid] = sc
             with self._lock:
                 self._sessions = loaded
         except Exception as e:

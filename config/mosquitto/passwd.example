@@ -1,4 +1,6 @@
-# Example Mosquitto Password File
-# Generate encrypted password with:
-# mosquitto_passwd -b passwd.example <username> <password>
+# Приклад файлу паролів Mosquitto (НЕ використовуйте цей хеш у production!)
+# Автоматична генерація робочого файлу config/mosquitto/password.txt із .env:
+#   ./scripts/provision_mosquitto.sh
+# Або вручну:
+#   mosquitto_passwd -b -c config/mosquitto/password.txt smartgarage <пароль>
 smartgarage:$6$example_hash_replace_with_actual

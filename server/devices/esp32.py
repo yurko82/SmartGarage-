@@ -144,6 +144,11 @@ class ESP32Controller:
         self.mode = mode or ("mock" if os.environ.get("TESTING") else cfg.get("mode", "auto"))
 
         self._lock = threading.RLock()
+        self._ack_lock = threading.Lock()
+        self._ack_events: dict[str, threading.Event] = {}
+        self._ack_results: dict[str, dict[str, Any]] = {}
+        self.desired_state: dict[str, Any] = {"light": False, "fan": False}
+        self.pending_commands: dict[str, dict[str, Any]] = {}
         self._serial = None
         self._running = True
         self._reader_thread = None
@@ -184,7 +189,10 @@ class ESP32Controller:
             "transport": "none",
             "last_seen": None,
             "wifi_ip": self.host,
-            "floors": {}
+            "floors": {},
+            "desired": dict(self.desired_state),
+            "pending": {},
+            "ack_status": "idle",
         }
 
         # Початковий запис у журнал
@@ -258,13 +266,13 @@ class ESP32Controller:
                 self._esp32_mqtt_online = True
                 data = json.loads(payload)
                 self.update_from_webhook(data, transport="mqtt")
-            elif topic == f"{prefix}/rf/rx":
+            elif topic in (f"{prefix}/rf/rx", f"{prefix}/esp32/rf/event"):
                 try:
                     rf_data = json.loads(payload)
                     code = int(rf_data.get("code", 0))
-                    bits = int(rf_data.get("bits", 24))
-                    proto = int(rf_data.get("proto", rf_data.get("protocol", 1)))
-                    delay = int(rf_data.get("delay", 320))
+                    bits = int(rf_data.get("bit_length", rf_data.get("bits", 24)))
+                    proto = int(rf_data.get("protocol", rf_data.get("proto", 1)))
+                    delay = int(rf_data.get("pulse_length", rf_data.get("delay", 320)))
                     if code > 0 and hasattr(self, "rf_manager") and self.rf_manager:
                         hex_val = rf_data.get("hex") or hex(code).upper().replace("X", "x")
                         rf_info = {
@@ -288,6 +296,24 @@ class ESP32Controller:
                             self.log_event("rf", "info", "📡 Перехоплено 433 МГц радіосигнал (MQTT)", log_msg, rf_info)
                 except Exception as e:
                     logger.debug("Error handling MQTT RF RX: %s", e)
+            elif topic == f"{prefix}/esp32/ack":
+                try:
+                    ack_data = json.loads(payload)
+                    req_id = str(ack_data.get("req_id", "")).strip()
+                    if req_id:
+                        with self._ack_lock:
+                            self._ack_results[req_id] = ack_data
+                            ev = self._ack_events.get(req_id)
+                            if ev is not None:
+                                ev.set()
+                        with self._lock:
+                            if self.last_rf_tx_result and self.last_rf_tx_result.get("req_id") == req_id:
+                                self.last_rf_tx_result["status"] = ack_data.get("status", "ok")
+                                self.pending_commands.pop(req_id, None)
+                                self.state["pending"] = dict(self.pending_commands)
+                                self.state["ack_status"] = ack_data.get("status", "ok")
+                except Exception as e:
+                    logger.debug("Error handling MQTT ACK: %s", e)
             elif topic.startswith(f"{prefix}/relay/") and topic.endswith("/state"):
                 parts = topic.split("/")
                 if len(parts) >= 4:
@@ -323,6 +349,8 @@ class ESP32Controller:
                 if rc == 0:
                     cli.subscribe(f"{topic_prefix}/esp32/status", qos=1)
                     cli.subscribe(f"{topic_prefix}/esp32/telemetry", qos=1)
+                    cli.subscribe(f"{topic_prefix}/esp32/rf/event", qos=1)
+                    cli.subscribe(f"{topic_prefix}/esp32/ack", qos=1)
                     cli.subscribe(f"{topic_prefix}/rf/rx", qos=1)
                     cli.subscribe(f"{topic_prefix}/relay/+/state", qos=1)
 
@@ -366,6 +394,78 @@ class ESP32Controller:
             return bool(info.rc == paho_mqtt.MQTT_ERR_SUCCESS if paho_mqtt else True)
         except Exception as e:
             logger.debug("MQTT publish error to %s: %s", topic, e)
+            return False
+
+    def _send_mqtt_command_with_ack(
+        self,
+        topic: str,
+        payload_dict: dict[str, Any],
+        target: str | None = None,
+        desired_value: Any = None,
+        timeout: float = 2.5,
+    ) -> bool:
+        """
+        Надсилає MQTT-команду з req_id та очікує фактичного підтвердження пристрою (smartgarage/esp32/ack).
+        Простий PUBACK брокера НЕ змінює reported стан.
+        """
+        if not self._can_use_mqtt():
+            return False
+
+        req_id = str(payload_dict.get("req_id") or f"req-{uuid.uuid4().hex[:12]}")
+        cmd_payload = dict(payload_dict)
+        cmd_payload.setdefault("v", 1)
+        cmd_payload["req_id"] = req_id
+
+        ev = threading.Event()
+        with self._ack_lock:
+            self._ack_events[req_id] = ev
+            self._ack_results.pop(req_id, None)
+
+        with self._lock:
+            if target in ("light", "fan") and desired_value is not None:
+                self.desired_state[target] = bool(desired_value)
+                self.state["desired"] = dict(self.desired_state)
+            self.pending_commands[req_id] = {
+                "req_id": req_id,
+                "topic": topic,
+                "target": target,
+                "desired": desired_value,
+                "ts": time.time(),
+            }
+            self.state["pending"] = dict(self.pending_commands)
+            self.state["ack_status"] = "pending"
+
+        published = self._publish_mqtt(topic, cmd_payload, qos=1, retain=False)
+        if not published:
+            with self._ack_lock:
+                self._ack_events.pop(req_id, None)
+                self._ack_results.pop(req_id, None)
+            with self._lock:
+                self.pending_commands.pop(req_id, None)
+                self.state["pending"] = dict(self.pending_commands)
+                self.state["ack_status"] = "error"
+                self.last_command_ok = False
+            return False
+
+        got_ack = ev.wait(timeout=timeout)
+        with self._ack_lock:
+            self._ack_events.pop(req_id, None)
+            ack = self._ack_results.pop(req_id, None)
+
+        with self._lock:
+            self.pending_commands.pop(req_id, None)
+            self.state["pending"] = dict(self.pending_commands)
+            if got_ack and isinstance(ack, dict) and ack.get("status") == "ok":
+                if target in ("light", "fan") and desired_value is not None:
+                    self.state[target] = bool(desired_value)
+                self.last_command_ok = True
+                self.state["ack_status"] = "ok"
+                self.state["last_seen"] = time.time()
+                self.state["transport"] = "mqtt"
+                return True
+
+            self.last_command_ok = False
+            self.state["ack_status"] = "error" if (got_ack and isinstance(ack, dict)) else "timeout"
             return False
 
     def _start_network_worker(self):
@@ -508,19 +608,21 @@ class ESP32Controller:
     @staticmethod
     def _decode_raw_rf_timings(timings: list[int], sync_us: int = 0) -> dict[str, Any] | None:
         """
-        Адаптивний декодер сирих імпульсів 433 МГц (PWM / EV1527, Manchester, RF-хеш).
-        Перевіряє зміщення, полярність бітів та формує стабільний не-нульовий код.
+        Суворий декодер сирих імпульсів 433 МГц (PWM / EV1527 та Manchester).
+        Кадр вважається валідним ВИКЛЮЧНО якщо valid == True до кінця всього кадру,
+        кількість бітів точно дорівнює 20, 24 або 32, і немає зайвого хвоста битих імпульсів.
         """
-        if not timings or len(timings) < 16:
+        if not timings or len(timings) < 40:
             return None
 
-        # 1. Спроба декодування PWM (EV1527, PT2262 тощо)
-        best_result: dict[str, Any] | None = None
+        standard_lengths = (20, 24, 32)
+
+        # 1. Декодування PWM (EV1527, PT2262 тощо)
         for offset in (1, 2, 0):
             for invert in (False, True):
                 code = 0
                 bits = 0
-                shorters = []
+                shorters: list[int] = []
                 valid = True
 
                 for i in range(offset, len(timings) - 1, 2):
@@ -541,42 +643,43 @@ class ESP32Controller:
                     code = (code << 1) | bit_val
                     bits += 1
                     shorters.append(shorter)
-                    if bits >= 32:
+                    if bits > 32:
+                        valid = False
                         break
 
-                if bits >= 16 and (valid or bits >= 20):
+                trailing_count = len(timings) - (offset + bits * 2)
+                if valid and bits in standard_lengths and trailing_count <= 1:
                     avg_delay = int(sum(shorters) / len(shorters)) if shorters else 320
-                    result: dict[str, Any] = {
+                    return {
                         "code": code,
                         "hex": hex(code).upper().replace("X", "x"),
                         "bits": bits,
                         "delay": avg_delay,
                         "protocol": 1,
-                        "valid": valid,
-                        "mode": "raw_pwm"
+                        "valid": True,
+                        "mode": "raw_pwm",
                     }
-                    if valid and bits in (24, 20, 32):
-                        return result
-                    if best_result is None or bits > int(best_result["bits"]):
-                        best_result = result
 
-        if best_result and best_result.get("valid") and int(best_result.get("bits", 0)) >= 16:
-            return best_result
-
-        # 2. Спроба адаптивного декодування Manchester (пульти з рівними півтактами ~110..220 мкс)
+        # 2. Суворе декодування Manchester (пульти з рівними півтактами ~95..250 мкс)
         pulses = [t for t in timings[1:] if t >= 95]
-        if pulses:
+        if len(pulses) == len(timings) - 1 and pulses:
             base_t = min(pulses)
             if 95 <= base_t <= 250:
                 for offset in (0, 1):
-                    half_bits = []
+                    half_bits: list[int] = []
                     lvl = 1
+                    m_valid = True
                     for dur in timings[1:]:
-                        n = max(1, min(3, round(dur / base_t)))
+                        n = round(dur / base_t)
+                        if n < 1 or n > 3 or (len(half_bits) + n) > 68:
+                            m_valid = False
+                            break
                         half_bits.extend([lvl] * n)
                         lvl = 1 - lvl
-                        if len(half_bits) >= 70:
-                            break
+
+                    if not m_valid:
+                        continue
+
                     code = 0
                     bits = 0
                     for i in range(offset, len(half_bits) - 1, 2):
@@ -588,10 +691,14 @@ class ESP32Controller:
                             code = (code << 1) | 0
                             bits += 1
                         else:
+                            m_valid = False
                             break
-                        if bits >= 32:
+                        if bits > 32:
+                            m_valid = False
                             break
-                    if bits >= 16:
+
+                    trailing_hb = len(half_bits) - (offset + bits * 2)
+                    if m_valid and bits in standard_lengths and trailing_hb <= 1:
                         return {
                             "code": code,
                             "hex": hex(code).upper().replace("X", "x"),
@@ -599,25 +706,10 @@ class ESP32Controller:
                             "delay": base_t,
                             "protocol": 2,
                             "valid": True,
-                            "mode": "raw_manchester"
+                            "mode": "raw_manchester",
                         }
 
-        # 3. Fallback: стабільний RF fingerprint пультів невідомих/пропрієтарних протоколів
-        sample_pulses = timings[1:25]
-        if sample_pulses and (sum(sample_pulses) / len(sample_pulses)) >= 105:
-            quantized = bytes([min(255, t // 40) for t in sample_pulses])
-            fp = (zlib.crc32(quantized) & 0xFFFFFF) or 1
-            return {
-                "code": fp,
-                "hex": hex(fp).upper().replace("X", "x"),
-                "bits": len(sample_pulses),
-                "delay": int(sum(sample_pulses) / len(sample_pulses)),
-                "protocol": 99,
-                "valid": True,
-                "mode": "raw_fingerprint"
-            }
-
-        return best_result
+        return None
 
     def _parse_serial_line(self, line: str):
         # 1. Handshake verification response
@@ -776,7 +868,7 @@ class ESP32Controller:
                             m_sync = re.search(r"sync=(\d+)", line)
                             sync_val = int(m_sync.group(1)) if m_sync else 0
                             decoded = self._decode_raw_rf_timings(timings, sync_val)
-                            if decoded and decoded.get("mode") != "raw_fingerprint":
+                            if decoded and decoded.get("valid"):
                                 code_val = decoded["code"]
                                 hex_val = decoded["hex"]
                                 bits_val = decoded["bits"]
@@ -1044,21 +1136,24 @@ class ESP32Controller:
 
     # --- LIGHTS ---
     def light_on(self):
-        with self._lock:
-            if self._can_use_mqtt() and (
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/main_light/set", "ON") or
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:LIGHT_ON")
+        if self._can_use_mqtt():
+            if self._send_mqtt_command_with_ack(
+                f"{self.mqtt_topic_prefix}/esp32/cmd/relay",
+                {"v": 1, "target": "light", "action": "on"},
+                target="light",
+                desired_value=True,
             ):
-                self.last_command_ok = True
-                self.state["light"] = True
-                self.state["last_seen"] = time.time()
-                self.state["transport"] = "mqtt"
-                self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (MQTT)")
+                self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (MQTT ACK)")
                 return True
+            self.log_event("command", "error", "Керування освітленням", "Немає device ACK або помилка MQTT (light_on)")
+            return False
 
+        with self._lock:
             if self._send_serial_command("CMD:LIGHT_ON"):
                 self.last_command_ok = True
                 self.state["light"] = True
+                self.desired_state["light"] = True
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (Serial)")
                 return True
@@ -1067,6 +1162,8 @@ class ESP32Controller:
             if isinstance(remote, dict) and remote.get("status") != "error":
                 self.last_command_ok = True
                 self.state["light"] = bool(remote.get("light", True))
+                self.desired_state["light"] = bool(self.state["light"])
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.state["transport"] = "http"
                 self.log_event("command", "info", "Керування освітленням", "Світло увімкнено (HTTP)")
@@ -1077,21 +1174,24 @@ class ESP32Controller:
             return False
 
     def light_off(self):
-        with self._lock:
-            if self._can_use_mqtt() and (
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/main_light/set", "OFF") or
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:LIGHT_OFF")
+        if self._can_use_mqtt():
+            if self._send_mqtt_command_with_ack(
+                f"{self.mqtt_topic_prefix}/esp32/cmd/relay",
+                {"v": 1, "target": "light", "action": "off"},
+                target="light",
+                desired_value=False,
             ):
-                self.last_command_ok = True
-                self.state["light"] = False
-                self.state["last_seen"] = time.time()
-                self.state["transport"] = "mqtt"
-                self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (MQTT)")
+                self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (MQTT ACK)")
                 return False
+            self.log_event("command", "error", "Керування освітленням", "Немає device ACK або помилка MQTT (light_off)")
+            return False
 
+        with self._lock:
             if self._send_serial_command("CMD:LIGHT_OFF"):
                 self.last_command_ok = True
                 self.state["light"] = False
+                self.desired_state["light"] = False
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (Serial)")
                 return False
@@ -1100,6 +1200,8 @@ class ESP32Controller:
             if isinstance(remote, dict) and remote.get("status") != "error":
                 self.last_command_ok = True
                 self.state["light"] = bool(remote.get("light", False))
+                self.desired_state["light"] = bool(self.state["light"])
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.state["transport"] = "http"
                 self.log_event("command", "info", "Керування освітленням", "Світло вимкнено (HTTP)")
@@ -1248,13 +1350,24 @@ class ESP32Controller:
         ok = False
         used_mqtt = False
         d_us = int(delay) if delay else 320
-        mqtt_payload = {"code": c_int, "repeats": repeats}
+        req_id = f"req-{uuid.uuid4().hex[:12]}"
+        mqtt_payload = {"v": 1, "code": c_int, "repeats": repeats, "req_id": req_id}
         if d_us != 320:
             mqtt_payload["delay"] = d_us
-        if self._can_use_mqtt() and self._publish_mqtt(f"{self.mqtt_topic_prefix}/rf/tx", mqtt_payload):
+            mqtt_payload["pulse_length"] = d_us
+        if self._can_use_mqtt() and self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/cmd/rf_tx", mqtt_payload):
             ok = True
             used_mqtt = True
-            logger.info("RF_SEND dispatched to MQTT: code=%s, delay=%s", c_int, d_us)
+            with self._lock:
+                self.pending_commands[req_id] = {
+                    "req_id": req_id,
+                    "topic": f"{self.mqtt_topic_prefix}/esp32/cmd/rf_tx",
+                    "target": "rf",
+                    "code": c_int,
+                    "ts": time.time(),
+                }
+                self.state["pending"] = dict(self.pending_commands)
+            logger.info("RF_SEND dispatched to MQTT: code=%s, delay=%s, req_id=%s", c_int, d_us, req_id)
         elif self._send_serial_command(f"CMD:RF_SEND:{c_int}:{d_us}"):
             ok = True
             logger.info("RF_SEND dispatched to serial: code=%s, delay=%s, ok=%s", c_int, d_us, ok)
@@ -1287,6 +1400,7 @@ class ESP32Controller:
                     "tx_state": None,
                     "rx_restored": None,
                     "rf_sent": c_int,
+                    "req_id": req_id,
                     "status": "pending_mqtt",
                     "transport": "mqtt",
                     "time": time.time(),
@@ -1611,7 +1725,7 @@ class ESP32Controller:
                     "sck": diag.get("sck", 12),
                     "mosi": diag.get("mosi", 11),
                     "miso": diag.get("miso", 13),
-                    "gdo0": 7,
+                    "gdo0": diag.get("gdo0_pin", 7),
                 },
                 "learning": learning,
                 "last_captured": last_sniffed,
@@ -1621,21 +1735,24 @@ class ESP32Controller:
 
     # --- FAN / VENTILATION ---
     def fan_on(self):
-        with self._lock:
-            if self._can_use_mqtt() and (
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/basement_fan/set", "ON") or
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:FAN_ON")
+        if self._can_use_mqtt():
+            if self._send_mqtt_command_with_ack(
+                f"{self.mqtt_topic_prefix}/esp32/cmd/relay",
+                {"v": 1, "target": "fan", "action": "on"},
+                target="fan",
+                desired_value=True,
             ):
-                self.last_command_ok = True
-                self.state["fan"] = True
-                self.state["last_seen"] = time.time()
-                self.state["transport"] = "mqtt"
-                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (MQTT)")
+                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (MQTT ACK)")
                 return True
+            self.log_event("command", "error", "Керування вентиляцією", "Немає device ACK або помилка MQTT (fan_on)")
+            return False
 
+        with self._lock:
             if self._send_serial_command("CMD:FAN_ON"):
                 self.last_command_ok = True
                 self.state["fan"] = True
+                self.desired_state["fan"] = True
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (Serial)")
                 return True
@@ -1644,6 +1761,8 @@ class ESP32Controller:
             if isinstance(remote, dict) and remote.get("status") != "error":
                 self.last_command_ok = True
                 self.state["fan"] = bool(remote.get("fan", True))
+                self.desired_state["fan"] = bool(self.state["fan"])
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.state["transport"] = "http"
                 self.log_event("command", "info", "Керування вентиляцією", "Вентилятор увімкнено (HTTP)")
@@ -1654,21 +1773,24 @@ class ESP32Controller:
             return False
 
     def fan_off(self):
-        with self._lock:
-            if self._can_use_mqtt() and (
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/relay/basement_fan/set", "OFF") or
-                self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", "CMD:FAN_OFF")
+        if self._can_use_mqtt():
+            if self._send_mqtt_command_with_ack(
+                f"{self.mqtt_topic_prefix}/esp32/cmd/relay",
+                {"v": 1, "target": "fan", "action": "off"},
+                target="fan",
+                desired_value=False,
             ):
-                self.last_command_ok = True
-                self.state["fan"] = False
-                self.state["last_seen"] = time.time()
-                self.state["transport"] = "mqtt"
-                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (MQTT)")
+                self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (MQTT ACK)")
                 return False
+            self.log_event("command", "error", "Керування вентиляцією", "Немає device ACK або помилка MQTT (fan_off)")
+            return False
 
+        with self._lock:
             if self._send_serial_command("CMD:FAN_OFF"):
                 self.last_command_ok = True
                 self.state["fan"] = False
+                self.desired_state["fan"] = False
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (Serial)")
                 return False
@@ -1677,6 +1799,8 @@ class ESP32Controller:
             if isinstance(remote, dict) and remote.get("status") != "error":
                 self.last_command_ok = True
                 self.state["fan"] = bool(remote.get("fan", False))
+                self.desired_state["fan"] = bool(self.state["fan"])
+                self.state["desired"] = dict(self.desired_state)
                 self.state["last_seen"] = time.time()
                 self.state["transport"] = "http"
                 self.log_event("command", "info", "Керування вентиляцією", "Вентилятор вимкнено (HTTP)")
@@ -1711,6 +1835,15 @@ class ESP32Controller:
         now = time.time()
         with self._lock:
             # Обчислення базового sample_timestamp пакета
+            base_ts = now
+            if "timestamp" in telemetry_dict:
+                try:
+                    cand = float(telemetry_dict["timestamp"])
+                    if cand <= now + 60:
+                        base_ts = cand
+                except (ValueError, TypeError):
+                    pass
+
             base_sample_ts = None
             if "sample_timestamp" in telemetry_dict:
                 try:
@@ -1723,7 +1856,7 @@ class ESP32Controller:
                 try:
                     ago = float(telemetry_dict["last_read_ago_sec"])
                     if ago >= 0:
-                        base_sample_ts = max(0.0, now - ago)
+                        base_sample_ts = max(0.0, base_ts - ago)
                 except (ValueError, TypeError):
                     base_sample_ts = None
 
@@ -1758,31 +1891,52 @@ class ESP32Controller:
 
                         # Визначення sample_timestamp для конкретного датчика
                         f_sample_ts = None
+                        invalid_ago = False
                         if "last_read_ago_sec" in fval:
                             try:
                                 ago = float(fval["last_read_ago_sec"])
                                 if ago >= 0:
-                                    f_sample_ts = max(0.0, now - ago)
+                                    f_sample_ts = max(0.0, base_ts - ago)
+                                else:
+                                    invalid_ago = True
+                                    f_online = False
                             except (ValueError, TypeError):
-                                f_sample_ts = None
+                                invalid_ago = True
+                                f_online = False
                         elif "sample_timestamp" in fval:
                             try:
                                 cand = float(fval["sample_timestamp"])
                                 if cand <= now + 60:
                                     f_sample_ts = cand
+                                else:
+                                    f_online = False
+                                    f_temp = None
                             except (ValueError, TypeError):
                                 f_sample_ts = None
 
-                        if f_sample_ts is None:
-                            f_sample_ts = base_sample_ts or now
+                        if f_sample_ts is None and not invalid_ago and f_online and f_temp is not None:
+                            f_sample_ts = base_sample_ts if base_sample_ts is not None else base_ts
 
                         # Якщо мітка часу в майбутньому (> 60 с) — вважаємо недійсною
-                        if f_sample_ts > now + 60:
+                        if f_sample_ts is not None and f_sample_ts > now + 60:
                             f_online = False
                             f_temp = None
+                            f_sample_ts = None
 
-                        # Battery-only read: якщо температури немає (None), оновлення клімату не відбувається
-                        if f_online and f_temp is not None:
+                        prev = current_floors.get(fk, {})
+                        prev_ts = prev.get("sample_timestamp") or prev.get("last_read_ts") or prev.get("last_updated")
+
+                        # Battery-only read або офлайн/невалідна мітка: оновлення клімату не відбувається
+                        if f_online and f_temp is not None and f_sample_ts is not None:
+                            is_new = True
+                            if prev_ts is not None:
+                                try:
+                                    if float(f_sample_ts) <= float(prev_ts) + 0.001:
+                                        is_new = False
+                                        f_sample_ts = max(float(prev_ts), float(f_sample_ts))
+                                except (ValueError, TypeError):
+                                    pass
+                            fval["is_new_sample"] = is_new
                             fval["sample_timestamp"] = f_sample_ts
                             fval["last_read_ts"] = f_sample_ts
                             fval["last_updated"] = f_sample_ts
@@ -1793,23 +1947,23 @@ class ESP32Controller:
                             fval["last_read_formatted"] = time.strftime("%H:%M:%S (%d.%m.%Y)", time.localtime(f_sample_ts))
                             fval["last_read_time"] = time.strftime("%H:%M:%S", time.localtime(f_sample_ts))
                             bat_str = f", Заряд: {f_bat}%" if f_bat is not None else ""
-                            self.log_event(
-                                "sensor_read",
-                                "success",
-                                f"Зчитано датчик: {f_name}",
-                                f"Температура: {f_temp}°C, Вологість: {f_hum}%{bat_str}",
-                                {"floor": fk, "mac": mac, "temp": f_temp, "hum": f_hum, "battery": f_bat, "transport": transport}
-                            )
+                            if is_new:
+                                self.log_event(
+                                    "sensor_read",
+                                    "success",
+                                    f"Зчитано датчик: {f_name}",
+                                    f"Температура: {f_temp}°C, Вологість: {f_hum}%{bat_str}",
+                                    {"floor": fk, "mac": mac, "temp": f_temp, "hum": f_hum, "battery": f_bat, "transport": transport}
+                                )
                         else:
-                            # Офлайн, застарілий або battery-only стан: current_temperature strictly None
+                            # Офлайн, застарілий або battery-only стан: current_temperature strictly None, last_updated не чіпаємо
                             fval["online"] = False
+                            fval["is_new_sample"] = False
                             fval["current_temperature"] = None
                             fval["current_humidity"] = None
 
-                            prev = current_floors.get(fk, {})
                             prev_temp = prev.get("last_known_temperature") or prev.get("temperature")
                             prev_hum = prev.get("last_known_humidity") or prev.get("humidity")
-                            prev_ts = prev.get("sample_timestamp") or prev.get("last_read_ts")
 
                             fval["last_known_temperature"] = prev_temp
                             fval["last_known_humidity"] = prev_hum

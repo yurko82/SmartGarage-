@@ -176,3 +176,193 @@ class TestDevicesConfig:
         dev_cfg.reload_devices_config()
 
         assert dev_cfg.get_projector_config() == {}
+
+
+class TestProvisionMosquittoScript:
+    def test_provision_mosquitto_generates_0600_password_file(self, tmp_path: Path):
+        import os
+        import stat
+        import subprocess
+
+        env_file = tmp_path / ".env"
+        env_file.write_text("MQTT_USER=garage_user\nMQTT_PASSWORD=StrongPass2026!\n", encoding="utf-8")
+        out_file = tmp_path / "mosquitto" / "password.txt"
+
+        env = os.environ.copy()
+        env.pop("MQTT_USER", None)
+        env.pop("MQTT_PASSWORD", None)
+        env["MOSQUITTO_ENV_FILE"] = str(env_file)
+        env["MOSQUITTO_PASSWD_OUT"] = str(out_file)
+        env["MOSQUITTO_NO_DOCKER"] = "1"
+
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "provision_mosquitto.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert out_file.exists()
+        assert stat.S_IMODE(out_file.stat().st_mode) == 0o600
+        content = out_file.read_text(encoding="utf-8").strip()
+        assert content.startswith("garage_user:")
+
+    @pytest.mark.parametrize(
+        "password_value",
+        ["", "short7", "YOUR_MQTT_PASSWORD", "changeme", "password"],
+    )
+    def test_provision_mosquitto_rejects_weak_or_placeholder_passwords(
+        self, tmp_path: Path, password_value: str
+    ):
+        import os
+        import subprocess
+
+        env_file = tmp_path / ".env"
+        env_file.write_text(f"MQTT_USER=smartgarage\nMQTT_PASSWORD={password_value}\n", encoding="utf-8")
+        out_file = tmp_path / "password.txt"
+
+        env = os.environ.copy()
+        env.pop("MQTT_USER", None)
+        env.pop("MQTT_PASSWORD", None)
+        env["MOSQUITTO_ENV_FILE"] = str(env_file)
+        env["MOSQUITTO_PASSWD_OUT"] = str(out_file)
+        env["MOSQUITTO_NO_DOCKER"] = "1"
+
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "provision_mosquitto.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 1
+        assert not out_file.exists()
+        assert "[ПОМИЛКА]" in proc.stderr
+
+
+class TestSmokeScriptAndSystemdConsistency:
+    @staticmethod
+    def _make_exec_script(path: Path, body: str) -> Path:
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def test_smoke_full_green_when_services_and_pio_active(self, tmp_path: Path):
+        import os
+        import subprocess
+
+        fake_systemctl = self._make_exec_script(tmp_path / "systemctl", "#!/usr/bin/env bash\nexit 0\n")
+        fake_pio = self._make_exec_script(tmp_path / "pio", "#!/usr/bin/env bash\nexit 0\n")
+
+        env = os.environ.copy()
+        env["SMOKE_FAST_TESTS"] = "1"
+        env["SYSTEMCTL_BIN"] = str(fake_systemctl)
+        env["PIO_BIN"] = str(fake_pio)
+
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "smoke.sh")],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "ЗЕЛЕНИЙ СТАН" in proc.stdout
+
+    def test_smoke_full_fails_when_service_inactive(self, tmp_path: Path):
+        import os
+        import subprocess
+
+        fake_systemctl = self._make_exec_script(
+            tmp_path / "systemctl",
+            "#!/usr/bin/env bash\nif [[ \"$*\" == *\"mosquitto\"* ]]; then exit 3; fi\nexit 0\n",
+        )
+        fake_pio = self._make_exec_script(tmp_path / "pio", "#!/usr/bin/env bash\nexit 0\n")
+
+        env = os.environ.copy()
+        env["SMOKE_FAST_TESTS"] = "1"
+        env["SYSTEMCTL_BIN"] = str(fake_systemctl)
+        env["PIO_BIN"] = str(fake_pio)
+
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "smoke.sh")],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0
+        assert "[FAIL]" in proc.stdout + proc.stderr
+        assert "ЗЕЛЕНИЙ СТАН" not in proc.stdout
+
+    def test_smoke_reports_skip_optional_without_green_when_pio_missing(self, tmp_path: Path):
+        import os
+        import subprocess
+
+        fake_systemctl = self._make_exec_script(tmp_path / "systemctl", "#!/usr/bin/env bash\nexit 0\n")
+
+        env = os.environ.copy()
+        env["SMOKE_FAST_TESTS"] = "1"
+        env["SYSTEMCTL_BIN"] = str(fake_systemctl)
+        env["PIO_BIN"] = ""
+
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "smoke.sh")],
+            cwd=str(REPO_ROOT),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert "SKIP/OPTIONAL" in proc.stdout
+        assert "ЗЕЛЕНИЙ СТАН" not in proc.stdout
+
+    def test_systemd_units_overrides_and_run_server_consistent(self, tmp_path: Path):
+        import os
+        import subprocess
+
+        unit_cfg = (REPO_ROOT / "config" / "systemd" / "smartgarage.service").read_text(encoding="utf-8")
+        unit_root = (REPO_ROOT / "smartgarage.service").read_text(encoding="utf-8")
+        assert unit_cfg == unit_root
+        assert "ExecStart=%h/AI/SmartGarage/scripts/run_server.sh" in unit_cfg
+        assert "WantedBy=default.target" in unit_cfg
+        assert "User=%u" not in unit_cfg
+        assert "Group=%u" not in unit_cfg
+        assert "SupplementaryGroups=" not in unit_cfg
+
+        ov_cfg = (REPO_ROOT / "config" / "systemd" / "smartgarage.service.d" / "override.conf").read_text(encoding="utf-8")
+        ov_root = (REPO_ROOT / "systemd" / "overrides" / "smartgarage.service.d" / "override.conf").read_text(
+            encoding="utf-8"
+        )
+        assert ov_cfg == ov_root
+
+        fake_venv = tmp_path / "custom_venv"
+        (fake_venv / "bin").mkdir(parents=True)
+        fake_py = self._make_exec_script(fake_venv / "bin" / "python", "#!/usr/bin/env bash\nexit 0\n")
+
+        env = os.environ.copy()
+        env["SMARTGARAGE_VENV"] = str(fake_venv)
+        env["SMARTGARAGE_PRINT_PYTHON"] = "1"
+        proc = subprocess.run(
+            ["bash", str(REPO_ROOT / "scripts" / "run_server.sh")],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert Path(proc.stdout.strip()) == fake_py
+
+    def test_tts_config_and_docker_compose_mqtt_binding(self):
+        cfg = yaml.safe_load((REPO_ROOT / "config" / "config.yaml").read_text(encoding="utf-8"))
+        assert cfg["tts"]["provider"] == "edge"
+        assert cfg["tts"]["model"] == ""
+        assert cfg["tts"]["fallback_provider"] == ""
+
+        compose_text = (REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+        assert "${MQTT_BIND_ADDRESS:-0.0.0.0}:${MQTT_PORT:-1883}:1883" in compose_text
+        assert "${MQTT_WS_BIND_ADDRESS:-127.0.0.1}:9001:9001" in compose_text
+

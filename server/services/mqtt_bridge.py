@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Smart Garage - MQTT Bridge & Home Assistant Auto-Discovery Service
-Connects ESP32, Antigravity AI Core, and Home Assistant via MQTT.
+Smart Garage - MQTT Bridge & Home Assistant Auto-Discovery Service (Optional Companion Service)
+Опційний супутнім сервіс для інтеграції з Home Assistant (`python -m server.services.mqtt_bridge`).
+Connects ESP32, Antigravity AI Core, and Home Assistant via MQTT according to docs/MQTT_CONTRACT.md.
 Provides two-way synchronization and publishes retained discovery payloads.
 """
 import argparse
@@ -44,9 +45,61 @@ def load_config() -> dict[str, Any]:
     return cfg
 
 
+def _is_truthy(val: Any) -> bool:
+    if isinstance(val, bool):
+        return val
+    return str(val or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def load_mqtt_credentials(
+    cfg: dict[str, Any] | None = None,
+    args_user: str | None = None,
+    args_password: str | None = None,
+) -> tuple[str, str | None, bool]:
+    """Load and validate MQTT credentials from env/config/CLI.
+
+    Raises ValueError with a clear Ukrainian message if MQTT_ALLOW_ANONYMOUS is disabled
+    and MQTT_PASSWORD is missing or left as placeholder 'YOUR_MQTT_PASSWORD'.
+    """
+    mqtt_cfg = (cfg or {}).get("mqtt", {}) if isinstance(cfg, dict) else {}
+
+    allow_env = os.environ.get("MQTT_ALLOW_ANONYMOUS")
+    allow_anonymous = (
+        _is_truthy(allow_env)
+        if allow_env is not None
+        else _is_truthy(mqtt_cfg.get("allow_anonymous", False))
+    )
+
+    username = (
+        args_user
+        or os.environ.get("MQTT_USER")
+        or os.environ.get("MQTT_USERNAME")
+        or mqtt_cfg.get("username")
+        or "smartgarage"
+    )
+    password = (
+        args_password
+        or os.environ.get("MQTT_PASSWORD")
+        or mqtt_cfg.get("password")
+    )
+
+    if not allow_anonymous:
+        pwd_str = str(password).strip() if password is not None else ""
+        if not pwd_str or pwd_str == "YOUR_MQTT_PASSWORD":
+            raise ValueError(
+                "Помилка конфігурації MQTT: не задано MQTT_PASSWORD (або залишено плейсхолдер "
+                "YOUR_MQTT_PASSWORD), а MQTT_ALLOW_ANONYMOUS не увімкнено. "
+                "Вкажіть надійний MQTT_PASSWORD у файлі .env або запустіть "
+                "scripts/provision_mosquitto.sh для налаштування брокера Mosquitto."
+            )
+
+    return str(username), (str(password) if password is not None else None), allow_anonymous
+
+
 class SmartGarageMQTTBridge:
     """
     Two-way bridge between Home Assistant MQTT, ESP32 hardware, and Antigravity Core AI.
+    Optional companion service: `python -m server.services.mqtt_bridge`.
     """
 
     def __init__(
@@ -57,7 +110,8 @@ class SmartGarageMQTTBridge:
         password: str | None = None,
         discovery_prefix: str = "homeassistant",
         topic_prefix: str = "smartgarage",
-        garage_instance = None
+        garage_instance = None,
+        allow_anonymous: bool | None = None,
     ):
         self.broker_host = broker_host
         self.broker_port = broker_port
@@ -66,6 +120,11 @@ class SmartGarageMQTTBridge:
         self.discovery_prefix = discovery_prefix
         self.topic_prefix = topic_prefix
         self.garage = garage_instance
+        self.allow_anonymous = (
+            _is_truthy(os.environ.get("MQTT_ALLOW_ANONYMOUS"))
+            if allow_anonymous is None
+            else bool(allow_anonymous)
+        )
 
         self.running = False
         self.client: Client | None = None
@@ -80,11 +139,23 @@ class SmartGarageMQTTBridge:
         }
 
         # Cached states
-        self.state_door = "unknown"
         self.state_light = "OFF"
         self.state_fan = "OFF"
+        self.state_esp32_status = "unknown"
         self.state_ai_status = "idle"
         self.latest_telemetry: dict[str, Any] = {}
+
+    def validate_credentials(self) -> None:
+        """Ensure MQTT password is configured unless anonymous mode is explicitly enabled."""
+        if not self.allow_anonymous:
+            pwd_str = str(self.password).strip() if self.password is not None else ""
+            if not pwd_str or pwd_str == "YOUR_MQTT_PASSWORD":
+                raise ValueError(
+                    "Помилка конфігурації MQTT: не задано MQTT_PASSWORD (або залишено плейсхолдер "
+                    "YOUR_MQTT_PASSWORD), а MQTT_ALLOW_ANONYMOUS не увімкнено. "
+                    "Вкажіть надійний MQTT_PASSWORD у файлі .env або запустіть "
+                    "scripts/provision_mosquitto.sh для налаштування брокера Mosquitto."
+                )
 
     async def publish_discovery(self, client: Client):
         """Publish retained Home Assistant MQTT Discovery configuration topics."""
@@ -295,30 +366,45 @@ class SmartGarageMQTTBridge:
             await self.publish_discovery(client)
             return
 
-        # 2. Door Control from HA (Disabled)
-        if topic == f"{self.topic_prefix}/door/set":
-            cmd = payload_str.upper().strip()
-            logger.warning(f"HA Door Command rejected: {cmd} (gate drive not installed)")
-            self.state_door = "unknown"
-            await client.publish(f"{self.topic_prefix}/door/state", payload="unknown", retain=True)
-
-        # 3. Light Control from HA
-        elif topic == f"{self.topic_prefix}/light/set":
+        # 2. Light Control from HA -> SmartGarage & ESP32 relay contract
+        if topic == f"{self.topic_prefix}/light/set":
             cmd = payload_str.upper().strip()
             logger.info(f"HA Light Command: {cmd}")
             await self._execute_garage_command("light", cmd)
+            relay_cmd = {
+                "v": 1,
+                "target": "light",
+                "action": "on" if cmd == "ON" else "off",
+                "req_id": f"ha-light-{int(time.time() * 1000)}",
+            }
+            await client.publish(
+                f"{self.topic_prefix}/esp32/cmd/relay",
+                payload=json.dumps(relay_cmd),
+                retain=False,
+            )
             self.state_light = "ON" if cmd == "ON" else "OFF"
             await client.publish(f"{self.topic_prefix}/light/state", payload=self.state_light, retain=True)
 
-        # 4. Fan Control from HA
+        # 3. Fan Control from HA -> SmartGarage & ESP32 relay contract
         elif topic == f"{self.topic_prefix}/fan/set":
             cmd = payload_str.upper().strip()
             logger.info(f"HA Fan Command: {cmd}")
             await self._execute_garage_command("fan", cmd)
+            relay_cmd = {
+                "v": 1,
+                "target": "fan",
+                "action": "on" if cmd == "ON" else "off",
+                "req_id": f"ha-fan-{int(time.time() * 1000)}",
+            }
+            await client.publish(
+                f"{self.topic_prefix}/esp32/cmd/relay",
+                payload=json.dumps(relay_cmd),
+                retain=False,
+            )
             self.state_fan = "ON" if cmd == "ON" else "OFF"
             await client.publish(f"{self.topic_prefix}/fan/state", payload=self.state_fan, retain=True)
 
-        # 5. Natural Language AI Command from HA
+        # 4. Natural Language AI Command from HA
         elif topic == f"{self.topic_prefix}/ai/command":
             prompt = payload_str.strip()
             if prompt:
@@ -329,23 +415,34 @@ class SmartGarageMQTTBridge:
                 await client.publish(f"{self.topic_prefix}/ai/status", payload="idle", retain=False)
                 logger.info(f"HA AI Response: «{resp}»")
 
-        # 6. ESP32 Raw Telemetry Ingestion
+        # 5. ESP32 LWT / Status (docs/MQTT_CONTRACT.md)
+        elif topic == f"{self.topic_prefix}/esp32/status":
+            self.state_esp32_status = payload_str.strip().lower()
+            logger.info(f"ESP32 MQTT status: {self.state_esp32_status}")
+
+        # 6. ESP32 Command Acknowledgement (docs/MQTT_CONTRACT.md)
+        elif topic == f"{self.topic_prefix}/esp32/ack":
+            logger.info(f"ESP32 ACK: {payload_str}")
+
+        # 7. ESP32 Raw Telemetry Ingestion (docs/MQTT_CONTRACT.md)
         elif topic == f"{self.topic_prefix}/esp32/telemetry":
             try:
                 data = json.loads(payload_str)
                 self.latest_telemetry = data
 
-                # Synchronize discrete state topics for Home Assistant
-                if "door_status" in data:
-                    self.state_door = data["door_status"]
-                    await client.publish(f"{self.topic_prefix}/door/state", payload=self.state_door, retain=True)
+                relays = data.get("relays") if isinstance(data.get("relays"), dict) else {}
+                light_val = data["light"] if "light" in data else relays.get("light")
+                fan_val = data["fan"] if "fan" in data else relays.get("fan")
 
-                if "light" in data:
-                    self.state_light = "ON" if data["light"] else "OFF"
+                if "door_status" in data:
+                    await client.publish(f"{self.topic_prefix}/door/state", payload=data["door_status"], retain=True)
+
+                if light_val is not None:
+                    self.state_light = "ON" if light_val else "OFF"
                     await client.publish(f"{self.topic_prefix}/light/state", payload=self.state_light, retain=True)
 
-                if "fan" in data:
-                    self.state_fan = "ON" if data["fan"] else "OFF"
+                if fan_val is not None:
+                    self.state_fan = "ON" if fan_val else "OFF"
                     await client.publish(f"{self.topic_prefix}/fan/state", payload=self.state_fan, retain=True)
 
                 # Re-publish unified telemetry with retain=True for HA sensors
@@ -376,6 +473,7 @@ class SmartGarageMQTTBridge:
 
     async def run(self):
         """Run MQTT bridge with exponential backoff on disconnects."""
+        self.validate_credentials()
         self.running = True
         backoff = 1.0
 
@@ -413,15 +511,15 @@ class SmartGarageMQTTBridge:
                     # Publish Home Assistant Discovery
                     await self.publish_discovery(client)
 
-                    # Subscribe to topics
+                    # Subscribe to topics (aligned with docs/MQTT_CONTRACT.md)
                     subscriptions = [
                         (f"{self.discovery_prefix}/status", 1),
-                        (f"{self.topic_prefix}/door/set", 1),
                         (f"{self.topic_prefix}/light/set", 1),
                         (f"{self.topic_prefix}/fan/set", 1),
                         (f"{self.topic_prefix}/ai/command", 1),
                         (f"{self.topic_prefix}/esp32/telemetry", 1),
                         (f"{self.topic_prefix}/esp32/status", 1),
+                        (f"{self.topic_prefix}/esp32/ack", 1),
                     ]
                     for sub_topic, qos in subscriptions:
                         await client.subscribe(sub_topic, qos=qos)
@@ -459,12 +557,20 @@ def main():
 
     cfg = load_config()
     mqtt_cfg = cfg.get("mqtt", {})
-    broker = mqtt_cfg.get("broker_host", args.broker)
-    port = int(mqtt_cfg.get("broker_port", args.port))
-    user = mqtt_cfg.get("username", args.user)
-    pwd = mqtt_cfg.get("password", args.password)
+    broker = os.environ.get("MQTT_HOST") or mqtt_cfg.get("broker_host", args.broker)
+    port = int(os.environ.get("MQTT_PORT") or mqtt_cfg.get("broker_port", args.port))
     disc_prefix = mqtt_cfg.get("discovery_prefix", "homeassistant")
     topic_prefix = mqtt_cfg.get("topic_prefix", "smartgarage")
+
+    try:
+        user, pwd, allow_anon = load_mqtt_credentials(
+            cfg=cfg,
+            args_user=args.user,
+            args_password=args.password,
+        )
+    except ValueError as err:
+        logger.error(str(err))
+        sys.exit(1)
 
     bridge = SmartGarageMQTTBridge(
         broker_host=broker,
@@ -472,7 +578,8 @@ def main():
         username=user,
         password=pwd,
         discovery_prefix=disc_prefix,
-        topic_prefix=topic_prefix
+        topic_prefix=topic_prefix,
+        allow_anonymous=allow_anon,
     )
 
     def _sig_handler(sig, frame):

@@ -15,6 +15,7 @@ Smart Garage - Unit and Integration Tests for Ukrainian Voice TTS Subsystem
 import io
 import os
 import shutil
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -463,3 +464,65 @@ class TestWebAppTTSEndpoints(unittest.TestCase):
 
         mgr.set_active_voice("uk-UA-PolinaNeural")
         self.assertEqual(mgr.active_voice_id, "uk-UA-PolinaNeural")
+
+    def test_same_active_and_fallback_provider_disables_server_fallback_and_recommends_browser(self):
+        """Якщо fallback_provider == active_provider, серверний fallback вимкнено, а TTSError рекомендує браузерний."""
+        mgr = TTSManager(active_provider="edge", fallback_provider="edge")
+        self.assertIsNone(mgr.effective_fallback_provider_name)
+
+        status = mgr.get_providers_status()
+        self.assertFalse(status["fallback_available"])
+        self.assertIsNone(status["fallback_provider"])
+
+        mock_edge = MagicMock()
+        mock_edge.name = "edge"
+        mock_edge.is_configured.return_value = True
+        mock_edge.synthesize.side_effect = TTSError("Edge тимчасово недоступний")
+        mgr.register_provider("edge", mock_edge)
+
+        with self.assertRaises(TTSError) as ctx:
+            mgr.synthesize("Привіт", provider_name="edge", use_cache=False)
+
+        self.assertTrue(getattr(ctx.exception, "browser_fallback_recommended", False))
+
+    def test_tts_model_propagates_to_elevenlabs_ignoring_legacy_edge(self):
+        """tts.model із config.yaml прокидається в ElevenLabsTTSProvider, але застаріле 'edge' ігнорується."""
+        with patch.dict("server.tts.manager.config", {"tts": {"model": "edge"}}, clear=False):
+            mgr_legacy = TTSManager(active_provider="edge")
+            self.assertEqual(mgr_legacy.get_provider("elevenlabs").model, "eleven_flash_v2_5")
+
+        with patch.dict("server.tts.manager.config", {"tts": {"model": "eleven_multilingual_v2"}}, clear=False):
+            mgr_custom = TTSManager(active_provider="elevenlabs")
+            self.assertEqual(mgr_custom.get_provider("elevenlabs").model, "eleven_multilingual_v2")
+
+    def test_speak_locally_wait_true_returns_real_playback_result(self):
+        """speak_locally(..., wait=True) чекає завершення процесу програвача та повертає True лише при returncode == 0."""
+        with tempfile.TemporaryDirectory() as td:
+            mgr = TTSManager(active_provider="edge", cache_dir=Path(td))
+            mock_prov = MagicMock()
+            mock_prov.name = "edge"
+            mock_prov.is_configured.return_value = True
+            mock_prov.synthesize.return_value = TTSResult(
+                audio_bytes=b"FAKE_MP3_BYTES",
+                content_type="audio/mpeg",
+                provider="edge",
+                voice_id="uk-UA-PolinaNeural",
+            )
+            mgr.register_provider("edge", mock_prov)
+
+            completed = []
+            with patch("server.tts.manager.subprocess.run") as mock_run:
+                mock_run.return_value = MagicMock(returncode=0)
+                ok = mgr.speak_locally("Тестове озвучення", wait=True, on_complete=completed.append)
+
+            self.assertTrue(ok)
+            self.assertEqual(completed, [True])
+            self.assertTrue(mock_run.called)
+
+            # Помилка всіх програвачів -> повертає False
+            completed_err = []
+            with patch("server.tts.manager.subprocess.run", return_value=MagicMock(returncode=1)):
+                ok_err = mgr.speak_locally("Помилка", wait=True, on_complete=completed_err.append)
+
+            self.assertFalse(ok_err)
+            self.assertEqual(completed_err, [False])

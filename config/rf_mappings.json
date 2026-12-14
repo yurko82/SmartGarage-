@@ -1,6 +1,6 @@
 {
   "version": "2.0",
-  "updated_at": 1795967137.6160116,
+  "updated_at": 1796841451.676119,
   "settings": {
     "dedup_window_sec": 0.8,
     "allow_rf_turn_on": false
@@ -29,8 +29,18 @@
       "protocol": 1,
       "bits": 24,
       "delay": 355,
-      "created_at": 1795967137.6137831,
+      "created_at": 1796841451.6735191,
       "last_triggered": null
+    }
+  },
+  "pending_mappings": {
+    "floor2_light": {
+      "code": null,
+      "zone": "floor2_light",
+      "action": "off",
+      "enabled": false,
+      "status": "needs_physical_learning",
+      "note": "Потрібне фізичне навчання кнопки пульта 2-го поверху"
     }
   },
   "relays": {
@@ -38,16 +48,16 @@
       "id": "relay_basement_light",
       "name": "Підвал: Світло",
       "zone": "basement_light",
-      "code_on": 8100072,
-      "code_off": 8100072,
-      "code_on_hex": "0x7B98E8",
-      "code_off_hex": "0x7B98E8",
+      "code_on": 15835393,
+      "code_off": 15835394,
+      "code_on_hex": "0xF1A101",
+      "code_off_hex": "0xF1A102",
       "protocol": 1,
       "bits": 24,
       "delay": 355,
       "enabled": true,
       "created_at": 1795962740.3433893,
-      "last_switched": 1795967067.3982482,
+      "last_switched": 1796840604.648463,
       "last_action": "off"
     },
     "relay_basement_fan": {
@@ -72,6 +82,8 @@
       "zone": "floor2_kitchen",
       "code_on": 15835397,
       "code_off": 15835398,
+      "code_on_hex": "0xF1A105",
+      "code_off_hex": "0xF1A106",
       "protocol": 1,
       "bits": 24,
       "delay": 320,
@@ -86,6 +98,8 @@
       "zone": "floor2_living_room",
       "code_on": 15835399,
       "code_off": 15835400,
+      "code_on_hex": "0xF1A107",
+      "code_off_hex": "0xF1A108",
       "protocol": 1,
       "bits": 24,
       "delay": 320,

@@ -364,8 +364,8 @@ RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats, u
 
     bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x36); // SIDLE
     delayMicroseconds(500);
-    // Переконуємось у налаштуваннях ASK/OOK TX (як у SmartRC-CC1101)
-    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x0D); // IOCFG0: 0x0D (у режимі TX автоматично стає входом)
+    // Налаштування ASK/OOK TX: GDO0 переводимо у High-Z вхід модулятора (0x2E) перед STX, щоб уникнути конфлікту драйверів
+    bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x2E); // IOCFG0: 0x2E (High-Z / TX serial data input)
     bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x08, 0x32); // PKTCTRL0: Async serial mode
     bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x12, 0x30); // MDMCFG2: ASK/OOK
     bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x22, 0x11); // FREND0: PA_POWER = 1
@@ -518,10 +518,10 @@ String RfSubsystem::getDiagnosticsJson() {
     }
     g_ignore_rf_irq = false;
 
-    char buf[420];
+    char buf[450];
     snprintf(buf, sizeof(buf),
-             "{\"diag\":\"spi_active\",\"ver\":\"0x%02X\",\"marc\":%d,\"rssi\":%d,\"gdo0\":%d,\"gdo0_wire\":%d,\"edges\":%lu,\"bb_tw\":%d,\"f\":[%d,%d,%d],\"m2\":%d,\"pk0\":%d,\"io0\":%d,\"csn\":%d,\"mosi\":%d,\"sck\":%d,\"miso\":%d,\"patable\":\"%s\",\"agc2\":%d,\"agc1\":%d,\"agc0\":%d,\"frend0\":%d,\"mcsm1\":%d}",
-             ver, marc, rssi, gdo0, gdo0_wire_ok, edges, (int)bb_tw, freq2, freq1, freq0, mdmcfg2, pktctrl0, iocfg0, pin_csn, pin_mosi, pin_sck, pin_miso,
+             "{\"diag\":\"spi_active\",\"ver\":\"0x%02X\",\"marc\":%d,\"rssi\":%d,\"gdo0\":%d,\"gdo0_pin\":%d,\"gdo0_wire\":%d,\"edges\":%lu,\"bb_tw\":%d,\"f\":[%d,%d,%d],\"m2\":%d,\"pk0\":%d,\"io0\":%d,\"csn\":%d,\"mosi\":%d,\"sck\":%d,\"miso\":%d,\"patable\":\"%s\",\"agc2\":%d,\"agc1\":%d,\"agc0\":%d,\"frend0\":%d,\"mcsm1\":%d}",
+             ver, marc, rssi, gdo0, (int)pin_gdo0, gdo0_wire_ok, edges, (int)bb_tw, freq2, freq1, freq0, mdmcfg2, pktctrl0, iocfg0, pin_csn, pin_mosi, pin_sck, pin_miso,
              patableHex, agc2, agc1, agc0, frend0, mcsm1);
     return String(buf);
 }
@@ -594,7 +594,7 @@ void RfSubsystem::update() {
         unsigned int avgDelay = 320;
         bool decodeSuccess = false;
 
-        if (count >= 16) {
+        if (count >= 40) {
             unsigned int bestBits = 0;
             unsigned long bestCode = 0;
             unsigned int bestDelay = 320;
@@ -623,21 +623,24 @@ void RfSubsystem::update() {
                     curCode = (curCode << 1) | (bitVal ? 1 : 0);
                     curBits++;
                     sumShorter += shorter;
-                    if (curBits >= 32) break;
-                }
-
-                if (curBits >= 16 && (curBits > bestBits || (valid && curBits >= 24))) {
-                    bestBits = curBits;
-                    bestCode = curCode;
-                    bestDelay = (curBits > 0) ? (sumShorter / curBits) : 320;
-                    if (valid && (curBits == 24 || curBits == 20 || curBits == 32)) {
+                    if (curBits > 32) {
+                        valid = false;
                         break;
                     }
                 }
+
+                bool standardLen = (curBits == 20 || curBits == 24 || curBits == 32);
+                bool noTrailingTail = (offset + curBits * 2 + 1 >= count);
+                if (valid && standardLen && noTrailingTail) {
+                    bestBits = curBits;
+                    bestCode = curCode;
+                    bestDelay = (curBits > 0) ? (sumShorter / curBits) : 320;
+                    break;
+                }
             }
 
-            // Fallback: адаптивне декодування Manchester (пульти з короткими півтактами 110..220 мкс)
-            if (bestBits < 16 && count >= 16) {
+            // Fallback: суворе декодування Manchester (тільки повні кадри 20/24/32 біти без битих пар/хвостів)
+            if (bestBits == 0) {
                 unsigned long minPulse = 999999;
                 for (unsigned int i = 1; i < count; i++) {
                     unsigned int dur = g_rf_raw_capture.timings[i];
@@ -651,40 +654,52 @@ void RfSubsystem::update() {
                         unsigned long mCode = 0;
                         unsigned int mBits = 0;
                         int lastLevel = 1;
-                        uint8_t halfBits[64];
+                        uint8_t halfBits[72];
                         unsigned int hbCount = 0;
-                        for (unsigned int i = 1; i < count && hbCount < 60; i++) {
+                        bool mValid = true;
+                        for (unsigned int i = 1; i < count; i++) {
                             unsigned int t = g_rf_raw_capture.timings[i];
                             unsigned int n = (t + (baseT / 2)) / baseT;
-                            if (n < 1) n = 1;
-                            if (n > 3) break;
-                            for (unsigned int k = 0; k < n && hbCount < 60; k++) {
+                            if (n < 1 || n > 3 || (hbCount + n) > 68) {
+                                mValid = false;
+                                break;
+                            }
+                            for (unsigned int k = 0; k < n; k++) {
                                 halfBits[hbCount++] = lastLevel;
                             }
                             lastLevel = 1 - lastLevel;
                         }
-                        for (unsigned int i = mOffset; i + 1 < hbCount && mBits < 32; i += 2) {
-                            if (halfBits[i] == 1 && halfBits[i+1] == 0) {
-                                mCode = (mCode << 1) | 1;
-                                mBits++;
-                            } else if (halfBits[i] == 0 && halfBits[i+1] == 1) {
-                                mCode = (mCode << 1) | 0;
-                                mBits++;
-                            } else {
-                                break;
+                        if (mValid) {
+                            for (unsigned int i = mOffset; i + 1 < hbCount; i += 2) {
+                                if (halfBits[i] == 1 && halfBits[i+1] == 0) {
+                                    mCode = (mCode << 1) | 1;
+                                    mBits++;
+                                } else if (halfBits[i] == 0 && halfBits[i+1] == 1) {
+                                    mCode = (mCode << 1) | 0;
+                                    mBits++;
+                                } else {
+                                    mValid = false;
+                                    break;
+                                }
+                                if (mBits > 32) {
+                                    mValid = false;
+                                    break;
+                                }
                             }
                         }
-                        if (mBits >= 16 && mBits > bestBits) {
+                        bool mStandardLen = (mBits == 20 || mBits == 24 || mBits == 32);
+                        bool mNoTail = (mOffset + mBits * 2 + 1 >= hbCount);
+                        if (mValid && mStandardLen && mNoTail) {
                             bestBits = mBits;
                             bestCode = mCode;
                             bestDelay = baseT;
-                            if (mBits >= 24) break;
+                            break;
                         }
                     }
                 }
             }
 
-            if (bestBits >= 16) {
+            if (bestBits == 20 || bestBits == 24 || bestBits == 32) {
                 decodeSuccess = true;
                 decodedCode = bestCode;
                 decodedBits = bestBits;

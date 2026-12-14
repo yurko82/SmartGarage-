@@ -12,7 +12,10 @@ from typing import Any, Dict, List, Optional
 
 class TTSError(Exception):
     """Базовий виняток підсистеми синтезу мовлення (TTS)."""
-    pass
+
+    def __init__(self, message: str = "", browser_fallback_recommended: bool = False):
+        super().__init__(message)
+        self.browser_fallback_recommended = bool(browser_fallback_recommended)
 
 
 class TTSAuthError(TTSError):

@@ -46,6 +46,21 @@ document.addEventListener('DOMContentLoaded', () => {
     let recognition = null;
     let isLightOn = false;
     let isFanOn = false;
+    let isDashAuthed = false;
+    let isProjectorMirroring = false;
+    let lastInverterData = null;
+    let activeSection = null;
+    let activeTtsProviderShort = 'Edge (Поліна)';
+
+    function escapeHtml(str) {
+        if (str === null || str === undefined) return '';
+        return String(str)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
 
     // --- DOM REFERENCES ---
     // Clock
@@ -289,6 +304,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 btnTts.querySelector('.btn-label').textContent = 'Голос: Вимк';
                 stopTtsPlaybackDash();
             }
+            updateAssistantHubTile();
         });
     }
 
@@ -319,8 +335,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
             if (ttsProviderLabel) {
                 const provName = activeProv === 'edge' ? 'Edge (Поліна)' : (activeProv === 'elevenlabs' ? 'ElevenLabs' : 'HeyGen');
+                activeTtsProviderShort = provName;
                 ttsProviderLabel.textContent = `TTS: ${provName}`;
             }
+            updateAssistantHubTile();
 
             if (ttsFallbackBadge) {
                 if (activeProv === 'edge') {
@@ -579,6 +597,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         isSpeaking = false;
         if (btnMicHero) btnMicHero.classList.remove('speaking');
+        updateAssistantHubTile();
     }
 
     function playBrowserSpeechSynthesisDash(clean, onEnded) {
@@ -657,6 +676,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (btnMicHero) {
             btnMicHero.classList.add('speaking');
         }
+        updateAssistantHubTile();
 
         const ttsUrl = '/api/voice/tts?text=' + encodeURIComponent(clean);
         fetch(ttsUrl)
@@ -826,6 +846,7 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         isListening = false;
         if (btnMicHero) btnMicHero.classList.remove('listening');
+        updateAssistantHubTile();
     }
 
     // --- VOICE SPEECH RECOGNITION (Web Speech API) ---
@@ -859,6 +880,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 isListening = true;
                 if (btnMicHero) btnMicHero.classList.add('listening');
+                updateAssistantHubTile();
                 if (voiceStatusText) {
                     if (isWaitingFollowup) {
                         voiceStatusText.textContent = '🎙️ Слухаю команду... Назвіть дію';
@@ -1089,6 +1111,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 voiceStatusText.style.color = '';
             }
         }
+        updateAssistantHubTile();
     }
 
     if (btnWakeContinuous) {
@@ -1413,6 +1436,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updateLightState(on) {
         isLightOn = !!on;
+        const hubGarageLight = document.getElementById('hubGarageLight');
         if (tileLight) {
             if (isLightOn) {
                 tileLight.classList.add('active-light');
@@ -1422,10 +1446,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (statusLight) statusLight.textContent = 'Вимкнено';
             }
         }
+        if (hubGarageLight) {
+            hubGarageLight.textContent = isLightOn ? 'Увімкнено' : 'Вимкнено';
+            hubGarageLight.style.color = isLightOn ? '#fbbf24' : '#cbd5e1';
+        }
     }
 
     function updateFanState(on) {
         isFanOn = !!on;
+        const hubGarageFan = document.getElementById('hubGarageFan');
         if (tileFan) {
             if (isFanOn) {
                 tileFan.classList.add('active-fan');
@@ -1434,6 +1463,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 tileFan.classList.remove('active-fan');
                 if (statusFan) statusFan.textContent = 'Вимкнено';
             }
+        }
+        if (hubGarageFan) {
+            hubGarageFan.textContent = isFanOn ? 'Увімкнено' : 'Вимкнено';
+            hubGarageFan.style.color = isFanOn ? '#22d3ee' : '#cbd5e1';
         }
     }
 
@@ -1502,8 +1535,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 body: JSON.stringify({ action: 'toggle' })
             });
             const data = await res.json();
+            isProjectorMirroring = !!data.mirroring;
             if (btnProjMirror) {
-                btnProjMirror.classList.toggle('active', !!data.mirroring);
+                btnProjMirror.classList.toggle('active', isProjectorMirroring);
+            }
+            const hubProjMode = document.getElementById('hubProjMode');
+            if (hubProjMode) {
+                hubProjMode.textContent = isProjectorMirroring ? 'Трансляція екрану' : 'Медіацентр';
             }
         });
     }
@@ -2180,11 +2218,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (pillServerText) pillServerText.textContent = 'Сервер Онлайн';
 
                 // Light & Fan
+                const hubGarageLight = document.getElementById('hubGarageLight');
+                const hubGarageFan = document.getElementById('hubGarageFan');
                 if (st.relays_installed === false) {
                     if (statusLight) statusLight.textContent = 'Очікує реле';
                     if (statusFan) statusFan.textContent = 'Очікує реле';
                     if (tileLight) tileLight.classList.remove('active-light');
                     if (tileFan) tileFan.classList.remove('active-fan');
+                    if (hubGarageLight) {
+                        hubGarageLight.textContent = 'Очікує реле';
+                        hubGarageLight.style.color = '#94a3b8';
+                    }
+                    if (hubGarageFan) {
+                        hubGarageFan.textContent = 'Очікує реле';
+                        hubGarageFan.style.color = '#94a3b8';
+                    }
                 } else {
                     updateLightState(st.light);
                     updateFanState(st.fan);
@@ -2252,15 +2300,58 @@ document.addEventListener('DOMContentLoaded', () => {
                         valHumEl.title = tooltip;
                     }
                     if (subEl) subEl.textContent = subText;
-                    if (batEl) batEl.textContent = (!isInstalled || status === 'not_installed') ? '--' : batVal;
+                    if (batEl) {
+                        const showBat = isInstalled && status !== 'not_installed' && floorObj && floorObj.battery !== null && floorObj.battery !== undefined;
+                        batEl.textContent = showBat ? batVal : '';
+                        batEl.style.display = showBat ? 'inline-block' : 'none';
+                    }
                     if (cardEl) {
                         cardEl.classList.toggle('is-stale', status === 'stale');
                     }
+                    return { tVal, hVal, status, isOnline, isInstalled };
                 };
 
-                renderFloorTile(f1, '1-й поверх (Гараж)', valTempFloor1, valHumFloor1, subFloor1, batFloor1, floorCard1);
-                renderFloorTile(f2, '2-й поверх', valTempFloor2, valHumFloor2, subFloor2, batFloor2, floorCard2);
-                renderFloorTile(fb, 'Підвал', valTempBasement, valHumBasement, subBasement, batBasement, floorCardBasement);
+                const f1Res = renderFloorTile(f1, '1-й поверх (Гараж)', valTempFloor1, valHumFloor1, subFloor1, batFloor1, floorCard1);
+                const f2Res = renderFloorTile(f2, '2-й поверх', valTempFloor2, valHumFloor2, subFloor2, batFloor2, floorCard2);
+                const fbRes = renderFloorTile(fb, 'Підвал', valTempBasement, valHumBasement, subBasement, batBasement, floorCardBasement);
+
+                // Update Sensors hub tile summary
+                const fmtFloorCompact = (r) => (r.tVal === '--' && r.hVal === '--') ? 'Немає даних' : `${r.tVal} °C • ${r.hVal}%`;
+                const hubSensFloor1 = document.getElementById('hubSensFloor1');
+                const hubSensFloor2 = document.getElementById('hubSensFloor2');
+                const hubSensBasement = document.getElementById('hubSensBasement');
+                const hubBadgeSensors = document.getElementById('hubBadgeSensors');
+                const hubSensFreshness = document.getElementById('hubSensFreshness');
+                if (hubSensFloor1) hubSensFloor1.textContent = fmtFloorCompact(f1Res);
+                if (hubSensFloor2) hubSensFloor2.textContent = fmtFloorCompact(f2Res);
+                if (hubSensBasement) hubSensBasement.textContent = fmtFloorCompact(fbRes);
+
+                const onlineFloorsCount = [f1Res, f2Res, fbRes].filter(r => r.isOnline).length;
+                const staleFloorsCount = [f1Res, f2Res, fbRes].filter(r => r.status === 'stale').length;
+                if (hubBadgeSensors) {
+                    if (onlineFloorsCount > 0) {
+                        hubBadgeSensors.textContent = `${onlineFloorsCount} онлайн`;
+                        hubBadgeSensors.className = 'hub-tile-badge badge-ok';
+                    } else if (staleFloorsCount > 0) {
+                        hubBadgeSensors.textContent = 'Застаріло';
+                        hubBadgeSensors.className = 'hub-tile-badge badge-warn';
+                    } else {
+                        hubBadgeSensors.textContent = 'Очікування';
+                        hubBadgeSensors.className = 'hub-tile-badge badge-muted';
+                    }
+                }
+                if (hubSensFreshness) {
+                    const pCount = (st.presence && typeof st.presence.present_count === 'number') ? st.presence.present_count : 0;
+                    hubSensFreshness.textContent = pCount > 0
+                        ? `👤 У гаражі: ${pCount} • Графіки клімату`
+                        : 'Графіки, RF 433 МГц та присутність';
+                }
+
+                // Render Presence inside Sensors section
+                renderDashPresence(st.presence);
+
+                // Render Inverter (both hub tile and full detail section)
+                renderDashboardInverter(st.inverter);
 
                 // BLE sensors summary (Count configured BLE climate sensors)
                 const totalBleSensors = 2; // Basement + Floor 2
@@ -2321,6 +2412,30 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 if (esp32StripLastSeen) {
                     esp32StripLastSeen.textContent = `Останній зв'язок: ${espSeenTime} (${espSeenRel})`;
+                }
+
+                // Garage Hub Tile & Section ESP32 summary
+                const hubBadgeGarage = document.getElementById('hubBadgeGarage');
+                const hubGarageEsp = document.getElementById('hubGarageEsp');
+                const garageEspBadge = document.getElementById('garageEspBadge');
+                const garageEspSummaryText = document.getElementById('garageEspSummaryText');
+                if (hubBadgeGarage) {
+                    hubBadgeGarage.textContent = espOnline ? 'ESP32: Онлайн' : 'ESP32: Офлайн';
+                    hubBadgeGarage.className = `hub-tile-badge ${espOnline ? 'badge-ok' : 'badge-danger'}`;
+                }
+                if (hubGarageEsp) {
+                    const pingStr = (espOnline && esp.ping_ms !== undefined && esp.ping_ms !== null) ? ` • ${esp.ping_ms} мс` : '';
+                    hubGarageEsp.textContent = espOnline ? `Онлайн${pingStr}` : `Офлайн (${espSeenTime})`;
+                    hubGarageEsp.style.color = espOnline ? '#4ade80' : '#f87171';
+                }
+                if (garageEspBadge) {
+                    garageEspBadge.textContent = espOnline ? '🟢 В мережі' : '🔴 Офлайн';
+                    garageEspBadge.style.color = espOnline ? '#4ade80' : '#f87171';
+                }
+                if (garageEspSummaryText) {
+                    garageEspSummaryText.textContent = espOnline
+                        ? `Контролер на зв'язку (${espHost})${esp.ping_ms !== undefined && esp.ping_ms !== null ? ` • затримка ${esp.ping_ms} мс` : ''}. Останній сигнал: ${espSeenTime}.`
+                        : `Контролер ESP32 офлайн. Останній зв'язок: ${espSeenTime} (${espSeenRel}).`;
                 }
 
                 // 4. Bluetooth Speakers Switcher & State
@@ -2471,6 +2586,38 @@ document.addEventListener('DOMContentLoaded', () => {
                     jblVolumeSlider.value = spk.volume;
                     if (jblVolumeVal) jblVolumeVal.textContent = `${spk.volume}%`;
                 }
+
+                // Update Music Hub Tile
+                const hubBadgeMusic = document.getElementById('hubBadgeMusic');
+                const hubMusicSpeaker = document.getElementById('hubMusicSpeaker');
+                const hubMusicTrack = document.getElementById('hubMusicTrack');
+                const hubMusicVolume = document.getElementById('hubMusicVolume');
+                if (hubBadgeMusic) {
+                    if (spk.playing) {
+                        hubBadgeMusic.textContent = '▶ Грає';
+                        hubBadgeMusic.className = 'hub-tile-badge badge-ok';
+                    } else if (spkConnected) {
+                        hubBadgeMusic.textContent = 'Підключено';
+                        hubBadgeMusic.className = 'hub-tile-badge badge-info';
+                    } else {
+                        hubBadgeMusic.textContent = 'Відключено';
+                        hubBadgeMusic.className = 'hub-tile-badge badge-muted';
+                    }
+                }
+                if (hubMusicSpeaker) {
+                    const isJblFloor = spk.floor === 'garage' || (spk.name && spk.name.includes('JBL'));
+                    hubMusicSpeaker.textContent = isJblFloor ? 'JBL Clip 5 (Гараж)' : 'JX-BT (1-й поверх)';
+                }
+                if (hubMusicTrack) {
+                    hubMusicTrack.textContent = (spk.playing && spk.current_track) ? spk.current_track : 'Немає відтворення';
+                    hubMusicTrack.title = (spk.playing && spk.current_track) ? spk.current_track : '';
+                }
+                if (window.SmartGarageHUD && typeof window.SmartGarageHUD.setEqualizerActive === 'function') {
+                    window.SmartGarageHUD.setEqualizerActive(Boolean(spk.playing));
+                }
+                if (hubMusicVolume) {
+                    hubMusicVolume.textContent = (spk.volume !== undefined && spk.volume !== null) ? `${spk.volume}%` : '--%';
+                }
             }
         } catch (err) {
             if (pillServerDot) pillServerDot.className = 'status-dot offline';
@@ -2509,6 +2656,21 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (statUptime) statUptime.textContent = s.uptime_str || '--';
                 if (statLocalIp) statLocalIp.textContent = s.local_ip || '--';
                 if (statTailscaleIp) statTailscaleIp.textContent = s.tailscale_ip || '--';
+
+                // Update Admin hub tile metrics
+                const hubAdminSys = document.getElementById('hubAdminSys');
+                const hubAdminBat = document.getElementById('hubAdminBat');
+                if (hubAdminSys) {
+                    hubAdminSys.textContent = `CPU ${s.cpu_percent ?? '--'}% • RAM ${s.ram_percent ?? '--'}%`;
+                }
+                if (hubAdminBat) {
+                    if (s.battery_percent !== null && s.battery_percent !== undefined) {
+                        const icon = s.battery_plugged ? '⚡' : '🔋';
+                        hubAdminBat.textContent = `${icon} ${s.battery_percent}%`;
+                    } else {
+                        hubAdminBat.textContent = 'Від мережі';
+                    }
+                }
             }
         } catch (e) { }
 
@@ -2525,6 +2687,29 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (projStatusBadge) {
                     projStatusBadge.textContent = isOnline ? `Онлайн (${p.ip})` : 'Вимкнено';
                 }
+
+                // Update Projector hub tile
+                const hubBadgeProjector = document.getElementById('hubBadgeProjector');
+                const hubProjStatus = document.getElementById('hubProjStatus');
+                const hubProjMode = document.getElementById('hubProjMode');
+                if (hubBadgeProjector) {
+                    hubBadgeProjector.textContent = isOnline ? 'Онлайн' : 'Офлайн';
+                    hubBadgeProjector.className = `hub-tile-badge ${isOnline ? 'badge-ok' : 'badge-muted'}`;
+                }
+                if (hubProjStatus) {
+                    hubProjStatus.textContent = isOnline ? 'HY350MAX готовий' : 'HY350MAX вимкнено';
+                }
+                if (hubProjMode) {
+                    if (!isOnline) {
+                        hubProjMode.textContent = 'Недоступний';
+                    } else if (p.mirroring || isProjectorMirroring) {
+                        hubProjMode.textContent = 'Трансляція екрану';
+                    } else if (p.playing || p.active_media) {
+                        hubProjMode.textContent = p.active_media || 'Відтворення відео';
+                    } else {
+                        hubProjMode.textContent = 'Медіацентр';
+                    }
+                }
             }
         } catch (e) { }
     }
@@ -2534,14 +2719,41 @@ document.addEventListener('DOMContentLoaded', () => {
             hapticFeedback();
             fetchTelemetry();
             loadMediaChips();
+            if (activeSection === 'inverter') {
+                refreshInverterNow();
+            }
         });
     }
 
     // --- PIN AUTHENTICATION (DASHBOARD KIOSK) ---
     function updateAuthUi(isAuthed) {
+        isDashAuthed = !!isAuthed;
         if (dashAuthIcon) dashAuthIcon.textContent = isAuthed ? '🔓' : '🔒';
         if (dashAuthLabel) dashAuthLabel.textContent = isAuthed ? 'Вхід: ОК' : 'Вхід';
         if (btnDashAuth) btnDashAuth.title = isAuthed ? 'Авторизовано. Натисніть для виходу' : 'Введіть PIN-код для керування';
+
+        // Sync Admin hub tile & Admin section auth block
+        const hubBadgeAdmin = document.getElementById('hubBadgeAdmin');
+        const adminAuthStatusBadge = document.getElementById('adminAuthStatusBadge');
+        const adminAuthStatusText = document.getElementById('adminAuthStatusText');
+        const adminAuthBtnIcon = document.getElementById('adminAuthBtnIcon');
+        const adminAuthBtnLabel = document.getElementById('adminAuthBtnLabel');
+
+        if (hubBadgeAdmin) {
+            hubBadgeAdmin.textContent = isAuthed ? '🔓 Авторизовано' : '🔒 Потрібен PIN';
+            hubBadgeAdmin.className = `hub-tile-badge ${isAuthed ? 'badge-ok' : 'badge-warn'}`;
+        }
+        if (adminAuthStatusBadge) {
+            adminAuthStatusBadge.textContent = isAuthed ? '🔓 Авторизовано' : '🔒 Не авторизовано';
+            adminAuthStatusBadge.className = `inv-pill-badge ${isAuthed ? 'badge-ok' : 'badge-warn'}`;
+        }
+        if (adminAuthStatusText) {
+            adminAuthStatusText.textContent = isAuthed
+                ? 'Сесію адміністратора підтверджено. Доступні всі функції керування та діагностики.'
+                : 'Для керування пристроями та системними параметрами необхідний PIN-код адміністратора.';
+        }
+        if (adminAuthBtnIcon) adminAuthBtnIcon.textContent = isAuthed ? '🚪' : '🔑';
+        if (adminAuthBtnLabel) adminAuthBtnLabel.textContent = isAuthed ? 'Вийти з облікового запису' : 'Увійти за PIN-кодом';
     }
 
     async function checkAuthSession() {
@@ -2820,12 +3032,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const ctx = modalClimateChartCanvas.getContext('2d');
         const tempGradient = ctx.createLinearGradient(0, 0, 0, 300);
-        tempGradient.addColorStop(0, 'rgba(56, 189, 248, 0.35)');
-        tempGradient.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+        tempGradient.addColorStop(0, 'rgba(0, 229, 255, 0.36)');
+        tempGradient.addColorStop(1, 'rgba(0, 229, 255, 0.0)');
 
         const humGradient = ctx.createLinearGradient(0, 0, 0, 300);
-        humGradient.addColorStop(0, 'rgba(34, 197, 94, 0.25)');
-        humGradient.addColorStop(1, 'rgba(34, 197, 94, 0.0)');
+        humGradient.addColorStop(0, 'rgba(255, 179, 0, 0.24)');
+        humGradient.addColorStop(1, 'rgba(255, 179, 0, 0.0)');
 
         climateChart = new Chart(ctx, {
             type: 'line',
@@ -2835,20 +3047,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     {
                         label: 'Температура (°C)',
                         data: temps,
-                        borderColor: '#38bdf8',
+                        borderColor: '#00e5ff',
                         backgroundColor: tempGradient,
-                        borderWidth: 2.2,
+                        borderWidth: 2.3,
                         tension: 0.35,
                         fill: true,
                         yAxisID: 'yTemp',
                         pointRadius: points.length > 50 ? 0 : 3,
                         pointHoverRadius: 6,
-                        pointBackgroundColor: '#38bdf8'
+                        pointBackgroundColor: '#38f6ff',
+                        pointBorderColor: '#030b10'
                     },
                     {
                         label: 'Вологість (%)',
                         data: hums,
-                        borderColor: '#22c55e',
+                        borderColor: '#ffb300',
                         backgroundColor: humGradient,
                         borderWidth: 2,
                         borderDash: [4, 4],
@@ -2857,7 +3070,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         yAxisID: 'yHum',
                         pointRadius: points.length > 50 ? 0 : 3,
                         pointHoverRadius: 6,
-                        pointBackgroundColor: '#22c55e'
+                        pointBackgroundColor: '#ffd54f',
+                        pointBorderColor: '#030b10'
                     }
                 ]
             },
@@ -2873,17 +3087,17 @@ document.addEventListener('DOMContentLoaded', () => {
                         display: true,
                         position: 'top',
                         labels: {
-                            color: '#94a3b8',
+                            color: '#8ecae0',
                             font: { family: "'Inter', sans-serif", size: 12 },
                             usePointStyle: true,
                             boxWidth: 8
                         }
                     },
                     tooltip: {
-                        backgroundColor: 'rgba(15, 23, 42, 0.92)',
-                        titleColor: '#f1f5f9',
-                        bodyColor: '#cbd5e1',
-                        borderColor: 'rgba(56, 189, 248, 0.4)',
+                        backgroundColor: 'rgba(4, 17, 25, 0.94)',
+                        titleColor: '#ecfeff',
+                        bodyColor: '#8ecae0',
+                        borderColor: 'rgba(0, 229, 255, 0.48)',
                         borderWidth: 1,
                         padding: 10,
                         boxPadding: 4,
@@ -2905,11 +3119,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 scales: {
                     x: {
                         grid: {
-                            color: 'rgba(255, 255, 255, 0.05)',
+                            color: 'rgba(0, 229, 255, 0.09)',
                             drawBorder: false
                         },
                         ticks: {
-                            color: '#64748b',
+                            color: '#72b5cc',
                             maxRotation: 0,
                             autoSkip: true,
                             maxTicksLimit: 8,
@@ -2921,11 +3135,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         display: true,
                         position: 'left',
                         grid: {
-                            color: 'rgba(255, 255, 255, 0.06)',
+                            color: 'rgba(0, 229, 255, 0.09)',
                             drawBorder: false
                         },
                         ticks: {
-                            color: '#38bdf8',
+                            color: '#00e5ff',
                             callback: v => `${v}°C`,
                             font: { size: 11 }
                         }
@@ -2939,7 +3153,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             drawBorder: false
                         },
                         ticks: {
-                            color: '#22c55e',
+                            color: '#ffb300',
                             callback: v => `${v}%`,
                             font: { size: 11 }
                         },
@@ -2962,11 +3176,6 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         });
     }
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && climateModal && climateModal.classList.contains('open')) {
-            closeClimateModal();
-        }
-    });
 
     if (modalRefreshBtn) {
         modalRefreshBtn.addEventListener('click', () => {
@@ -3312,14 +3521,610 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    // Escape key listener for ESP32 modal
+    // ==========================================
+    // PRESENCE, INVERTER & ASSISTANT HUB RENDERERS
+    // ==========================================
+    function renderDashPresence(presence) {
+        const countEl = document.getElementById('dashPresenceCount');
+        const listEl = document.getElementById('dashPresenceList');
+        if (!countEl && !listEl) return;
+
+        const items = (presence && Array.isArray(presence.present_now)) ? presence.present_now : [];
+        const count = (presence && typeof presence.present_count === 'number') ? presence.present_count : items.length;
+
+        if (countEl) {
+            if (count > 0) {
+                countEl.textContent = count === 1 ? '1 особа в гаражі' : `У гаражі: ${count}`;
+                countEl.style.color = '#4ade80';
+            } else {
+                countEl.textContent = 'Нікого не зафіксовано';
+                countEl.style.color = 'var(--text-muted)';
+            }
+        }
+        if (listEl) {
+            if (items.length === 0) {
+                listEl.innerHTML = '<span class="presence-empty-hint">Очікування BLE-пристроїв</span>';
+            } else {
+                listEl.innerHTML = items.map(p => {
+                    const icon = p.role === 'owner' ? '👑' : '👤';
+                    const zoneStr = p.zone ? ` • ${escapeHtml(p.zone)}` : '';
+                    return `<span class="presence-chip">${icon} ${escapeHtml(p.name || 'Пристрій')}${zoneStr}</span>`;
+                }).join('');
+            }
+        }
+    }
+
+    function updateAssistantHubTile() {
+        const hubBadgeAssistant = document.getElementById('hubBadgeAssistant');
+        const hubAiState = document.getElementById('hubAiState');
+        const hubAiTts = document.getElementById('hubAiTts');
+
+        if (hubBadgeAssistant) {
+            if (isListening) {
+                hubBadgeAssistant.textContent = 'Слухає';
+                hubBadgeAssistant.className = 'hub-tile-badge badge-info';
+            } else if (isSpeaking) {
+                hubBadgeAssistant.textContent = 'Озвучує';
+                hubBadgeAssistant.className = 'hub-tile-badge badge-ok';
+            } else if (isProcessingCommand) {
+                hubBadgeAssistant.textContent = 'Обробка...';
+                hubBadgeAssistant.className = 'hub-tile-badge badge-warn';
+            } else if (isContinuousWakeMode) {
+                hubBadgeAssistant.textContent = 'Авто-слухання';
+                hubBadgeAssistant.className = 'hub-tile-badge badge-ok';
+            } else {
+                hubBadgeAssistant.textContent = 'Готовий';
+                hubBadgeAssistant.className = 'hub-tile-badge badge-ok';
+            }
+        }
+
+        if (hubAiState) {
+            if (isListening) {
+                hubAiState.textContent = '🎙️ Активний мікрофон';
+            } else if (isSpeaking) {
+                hubAiState.textContent = '🗣️ Відповідає голосом';
+            } else {
+                hubAiState.textContent = isContinuousWakeMode ? '«Альо, гараж»: Активно' : '«Альо, гараж»: Вимк';
+            }
+        }
+
+        if (hubAiTts) {
+            hubAiTts.textContent = ttsEnabled ? `Увімк • ${activeTtsProviderShort}` : 'Вимкнено';
+        }
+    }
+
+    function _fmtNum(val, suffix, digits = 0) {
+        if (val === null || val === undefined || Number.isNaN(Number(val))) {
+            return `--${suffix ? ' ' + suffix : ''}`;
+        }
+        const n = Number(val);
+        const formatted = digits > 0 ? n.toFixed(digits) : String(Math.round(n));
+        return suffix ? `${formatted} ${suffix}` : formatted;
+    }
+
+    function renderDashboardInverter(inv) {
+        lastInverterData = inv || null;
+
+        // Home hub tile elements
+        const hubBadgeInverter = document.getElementById('hubBadgeInverter');
+        const hubInvGrid = document.getElementById('hubInvGrid');
+        const hubInvBattery = document.getElementById('hubInvBattery');
+        const hubInvBatBar = document.getElementById('hubInvBatBar');
+        const hubInvPower = document.getElementById('hubInvPower');
+        const hubInvFooterStatus = document.getElementById('hubInvFooterStatus');
+
+        // Full detail section elements
+        const dashInvOnlineBadge = document.getElementById('dashInvOnlineBadge');
+        const dashInvStatusText = document.getElementById('dashInvStatusText');
+        const dashInvLastUpdated = document.getElementById('dashInvLastUpdated');
+        const dashInvErrorBanner = document.getElementById('dashInvErrorBanner');
+        const dashInvLowBatBadge = document.getElementById('dashInvLowBatBadge');
+        const dashInvSoc = document.getElementById('dashInvSoc');
+        const dashInvBatVoltage = document.getElementById('dashInvBatVoltage');
+        const dashInvChargePower = document.getElementById('dashInvChargePower');
+        const dashInvDischargePower = document.getElementById('dashInvDischargePower');
+        const dashInvBatBar = document.getElementById('dashInvBatBar');
+
+        const dashInvGridStatus = document.getElementById('dashInvGridStatus');
+        const dashInvGridVoltage = document.getElementById('dashInvGridVoltage');
+        const dashInvGridFreq = document.getElementById('dashInvGridFreq');
+        const dashInvGridToUser = document.getElementById('dashInvGridToUser');
+        const dashInvUserToGrid = document.getElementById('dashInvUserToGrid');
+
+        const dashInvPvTotal = document.getElementById('dashInvPvTotal');
+        const dashInvPv1Voltage = document.getElementById('dashInvPv1Voltage');
+        const dashInvPv1Power = document.getElementById('dashInvPv1Power');
+        const dashInvPv2Voltage = document.getElementById('dashInvPv2Voltage');
+        const dashInvPv2Power = document.getElementById('dashInvPv2Power');
+
+        const dashInvEpsVoltage = document.getElementById('dashInvEpsVoltage');
+        const dashInvEpsFreq = document.getElementById('dashInvEpsFreq');
+        const dashInvEpsPower = document.getElementById('dashInvEpsPower');
+        const dashInvInvPower = document.getElementById('dashInvInvPower');
+        const dashInvRecPower = document.getElementById('dashInvRecPower');
+
+        const dashInvTempInner = document.getElementById('dashInvTempInner');
+        const dashInvTempRad1 = document.getElementById('dashInvTempRad1');
+        const dashInvTempRad2 = document.getElementById('dashInvTempRad2');
+        const dashInvSn = document.getElementById('dashInvSn');
+        const dashInvDongleSn = document.getElementById('dashInvDongleSn');
+
+        const isEnabled = !inv || inv.enabled !== false;
+        const isOnline = Boolean(inv && inv.online);
+
+        const resetDetailFields = () => {
+            if (dashInvSoc) dashInvSoc.textContent = '-- %';
+            if (dashInvBatVoltage) dashInvBatVoltage.textContent = '-- В';
+            if (dashInvChargePower) dashInvChargePower.textContent = '-- Вт';
+            if (dashInvDischargePower) dashInvDischargePower.textContent = '-- Вт';
+            if (dashInvBatBar) {
+                dashInvBatBar.style.width = '0%';
+                dashInvBatBar.className = 'inv-progress-fill';
+            }
+            if (dashInvLowBatBadge) {
+                dashInvLowBatBadge.textContent = '--';
+                dashInvLowBatBadge.className = 'inv-pill-badge badge-muted';
+            }
+            if (dashInvGridStatus) {
+                dashInvGridStatus.textContent = 'Невідомо';
+                dashInvGridStatus.className = 'inv-pill-badge badge-muted';
+            }
+            [dashInvGridVoltage, dashInvPv1Voltage, dashInvPv2Voltage, dashInvEpsVoltage].forEach(el => {
+                if (el) el.textContent = '-- В';
+            });
+            [dashInvGridFreq, dashInvEpsFreq].forEach(el => {
+                if (el) el.textContent = '-- Гц';
+            });
+            [dashInvGridToUser, dashInvUserToGrid, dashInvPv1Power, dashInvPv2Power, dashInvEpsPower, dashInvInvPower, dashInvRecPower].forEach(el => {
+                if (el) el.textContent = '-- Вт';
+            });
+            if (dashInvPvTotal) {
+                dashInvPvTotal.textContent = 'Сума: -- Вт';
+                dashInvPvTotal.className = 'inv-pill-badge badge-muted';
+            }
+            [dashInvTempInner, dashInvTempRad1, dashInvTempRad2].forEach(el => {
+                if (el) el.textContent = '-- °C';
+            });
+            if (dashInvSn) dashInvSn.textContent = (inv && inv.inverter_sn) ? inv.inverter_sn : '--';
+            if (dashInvDongleSn) dashInvDongleSn.textContent = (inv && inv.dongle_sn) ? inv.dongle_sn : '--';
+        };
+
+        let formattedUpdated = '--:--:--';
+        if (inv && inv.last_updated_iso) {
+            const dt = new Date(inv.last_updated_iso);
+            if (!Number.isNaN(dt.getTime())) {
+                formattedUpdated = dt.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            }
+        }
+        if (dashInvLastUpdated) {
+            dashInvLastUpdated.textContent = `Оновлено: ${formattedUpdated}`;
+        }
+
+        if (!inv || !isEnabled) {
+            if (hubBadgeInverter) {
+                hubBadgeInverter.textContent = 'Вимкнено';
+                hubBadgeInverter.className = 'hub-tile-badge badge-muted';
+            }
+            if (hubInvGrid) {
+                hubInvGrid.textContent = '--';
+                hubInvGrid.style.color = '';
+            }
+            if (hubInvBattery) hubInvBattery.textContent = '-- %';
+            if (hubInvBatBar) {
+                hubInvBatBar.style.width = '0%';
+                hubInvBatBar.className = 'hub-mini-progress-fill';
+            }
+            if (hubInvPower) hubInvPower.textContent = '-- Вт / -- Вт';
+            if (hubInvFooterStatus) hubInvFooterStatus.textContent = 'Моніторинг інвертора вимкнено';
+
+            if (dashInvOnlineBadge) {
+                dashInvOnlineBadge.textContent = 'Вимкнено';
+                dashInvOnlineBadge.className = 'inv-pill-badge badge-muted';
+            }
+            if (dashInvStatusText) dashInvStatusText.textContent = 'Моніторинг інвертора вимкнено у конфігурації';
+            if (dashInvErrorBanner) {
+                if (inv && inv.error) {
+                    dashInvErrorBanner.textContent = `⚠️ ${inv.error}`;
+                    dashInvErrorBanner.style.display = 'block';
+                } else {
+                    dashInvErrorBanner.style.display = 'none';
+                }
+            }
+            resetDetailFields();
+            return;
+        }
+
+        if (!isOnline) {
+            const errMsg = inv.error || inv.status_text || 'Немає зв\'язку з інвертором';
+            if (hubBadgeInverter) {
+                hubBadgeInverter.textContent = 'Офлайн';
+                hubBadgeInverter.className = 'hub-tile-badge badge-danger';
+            }
+            if (hubInvGrid) {
+                hubInvGrid.textContent = 'Невідомо';
+                hubInvGrid.style.color = '#f87171';
+            }
+            if (hubInvBattery) hubInvBattery.textContent = '-- %';
+            if (hubInvBatBar) {
+                hubInvBatBar.style.width = '0%';
+                hubInvBatBar.className = 'hub-mini-progress-fill';
+            }
+            if (hubInvPower) hubInvPower.textContent = '-- Вт / -- Вт';
+            if (hubInvFooterStatus) hubInvFooterStatus.textContent = errMsg;
+
+            if (dashInvOnlineBadge) {
+                dashInvOnlineBadge.textContent = '🔴 Офлайн';
+                dashInvOnlineBadge.className = 'inv-pill-badge badge-danger';
+            }
+            if (dashInvStatusText) dashInvStatusText.textContent = inv.status_text || 'Інвертор недоступний';
+            if (dashInvErrorBanner) {
+                dashInvErrorBanner.textContent = `⚠️ Причина: ${errMsg}`;
+                dashInvErrorBanner.style.display = 'block';
+            }
+            resetDetailFields();
+            return;
+        }
+
+        // --- ONLINE STATE ---
+        const hasSoc = inv.battery_soc !== null && inv.battery_soc !== undefined && !Number.isNaN(Number(inv.battery_soc));
+        const socVal = hasSoc ? Math.max(0, Math.min(100, Number(inv.battery_soc))) : 0;
+        const lowThreshold = Number(inv.low_battery_pct ?? 20);
+        const isLowBat = Boolean(inv.low_battery || (hasSoc && socVal <= lowThreshold));
+        const isMedBat = !isLowBat && hasSoc && socVal <= 50;
+        const isDischarging = !isLowBat && !isMedBat && Number(inv.discharge_power || 0) > 0;
+        const barSeverity = isLowBat ? ' low' : (isMedBat ? ' medium' : (isDischarging ? ' discharging' : ''));
+
+        const hasPv = (inv.pv1_power !== null && inv.pv1_power !== undefined) || (inv.pv2_power !== null && inv.pv2_power !== undefined);
+        const pvTotal = hasPv ? Math.round(Number(inv.pv1_power || 0) + Number(inv.pv2_power || 0)) : null;
+        const loadPowerVal = (inv.eps_power !== null && inv.eps_power !== undefined)
+            ? Math.round(Number(inv.eps_power))
+            : ((inv.inv_power !== null && inv.inv_power !== undefined) ? Math.round(Number(inv.inv_power)) : null);
+
+        // Update Home Hub Tile (#hubTile_inverter)
+        if (hubBadgeInverter) {
+            hubBadgeInverter.textContent = 'Онлайн';
+            hubBadgeInverter.className = 'hub-tile-badge badge-ok';
+        }
+        if (hubInvGrid) {
+            if (inv.grid_available) {
+                const gv = (inv.grid_voltage !== null && inv.grid_voltage !== undefined)
+                    ? ` (${Number(inv.grid_voltage).toFixed(0)} В)` : '';
+                hubInvGrid.textContent = `Є${gv}`;
+                hubInvGrid.style.color = '#4ade80';
+            } else {
+                hubInvGrid.textContent = 'Немає ⚠️';
+                hubInvGrid.style.color = '#f87171';
+            }
+        }
+        if (hubInvBattery) {
+            const voltSuffix = (inv.battery_voltage !== null && inv.battery_voltage !== undefined)
+                ? ` • ${Number(inv.battery_voltage).toFixed(1)} В` : '';
+            hubInvBattery.textContent = hasSoc ? `${Math.round(socVal)}%${voltSuffix}` : '-- %';
+        }
+        if (hubInvBatBar) {
+            hubInvBatBar.style.width = hasSoc ? `${socVal}%` : '0%';
+            hubInvBatBar.className = `hub-mini-progress-fill${barSeverity}`;
+        }
+        if (hubInvPower) {
+            const pvTxt = pvTotal !== null ? `${pvTotal} Вт` : '-- Вт';
+            const ldTxt = loadPowerVal !== null ? `${loadPowerVal} Вт` : '-- Вт';
+            hubInvPower.textContent = `☀️ ${pvTxt} / 🔌 ${ldTxt}`;
+        }
+        if (hubInvFooterStatus) {
+            hubInvFooterStatus.textContent = inv.status_text ? `${inv.status_text} • ${formattedUpdated}` : `Оновлено о ${formattedUpdated}`;
+        }
+
+        // Update Full Inverter Section (#section-inverter)
+        if (dashInvOnlineBadge) {
+            dashInvOnlineBadge.textContent = '🟢 Онлайн';
+            dashInvOnlineBadge.className = 'inv-pill-badge badge-ok';
+        }
+        if (dashInvStatusText) {
+            dashInvStatusText.textContent = inv.status_text || 'Робота в нормі';
+        }
+        if (dashInvErrorBanner) {
+            if (inv.error) {
+                dashInvErrorBanner.textContent = `⚠️ ${inv.error}`;
+                dashInvErrorBanner.style.display = 'block';
+            } else {
+                dashInvErrorBanner.style.display = 'none';
+            }
+        }
+
+        // Battery block
+        if (dashInvSoc) dashInvSoc.textContent = hasSoc ? `${Math.round(socVal)}%` : '-- %';
+        if (dashInvBatVoltage) dashInvBatVoltage.textContent = _fmtNum(inv.battery_voltage, 'В', 1);
+        if (dashInvChargePower) dashInvChargePower.textContent = _fmtNum(inv.charge_power, 'Вт', 0);
+        if (dashInvDischargePower) dashInvDischargePower.textContent = _fmtNum(inv.discharge_power, 'Вт', 0);
+        if (dashInvBatBar) {
+            dashInvBatBar.style.width = hasSoc ? `${socVal}%` : '0%';
+            dashInvBatBar.className = `inv-progress-fill${barSeverity}`;
+        }
+        if (dashInvLowBatBadge) {
+            if (isLowBat) {
+                dashInvLowBatBadge.textContent = '⚠️ Низький заряд';
+                dashInvLowBatBadge.className = 'inv-pill-badge badge-danger';
+            } else if (isMedBat) {
+                dashInvLowBatBadge.textContent = 'Середній заряд';
+                dashInvLowBatBadge.className = 'inv-pill-badge badge-warn';
+            } else {
+                dashInvLowBatBadge.textContent = 'Заряд у нормі';
+                dashInvLowBatBadge.className = 'inv-pill-badge badge-ok';
+            }
+        }
+
+        // Grid 220V block
+        if (dashInvGridStatus) {
+            if (inv.grid_available) {
+                dashInvGridStatus.textContent = '🟢 Є 220В';
+                dashInvGridStatus.className = 'inv-pill-badge badge-ok';
+            } else {
+                dashInvGridStatus.textContent = '🔴 Немає 220В';
+                dashInvGridStatus.className = 'inv-pill-badge badge-danger';
+            }
+        }
+        if (dashInvGridVoltage) dashInvGridVoltage.textContent = _fmtNum(inv.grid_voltage, 'В', 1);
+        if (dashInvGridFreq) dashInvGridFreq.textContent = _fmtNum(inv.grid_freq, 'Гц', 2);
+        if (dashInvGridToUser) dashInvGridToUser.textContent = _fmtNum(inv.grid_to_user_power, 'Вт', 0);
+        if (dashInvUserToGrid) dashInvUserToGrid.textContent = _fmtNum(inv.user_to_grid_power, 'Вт', 0);
+
+        // Solar PV block
+        if (dashInvPvTotal) {
+            dashInvPvTotal.textContent = pvTotal !== null ? `Сума: ${pvTotal} Вт` : 'Сума: -- Вт';
+            dashInvPvTotal.className = `inv-pill-badge ${pvTotal && pvTotal > 0 ? 'badge-ok' : 'badge-info'}`;
+        }
+        if (dashInvPv1Voltage) dashInvPv1Voltage.textContent = _fmtNum(inv.pv1_voltage, 'В', 1);
+        if (dashInvPv1Power) dashInvPv1Power.textContent = _fmtNum(inv.pv1_power, 'Вт', 0);
+        if (dashInvPv2Voltage) dashInvPv2Voltage.textContent = _fmtNum(inv.pv2_voltage, 'В', 1);
+        if (dashInvPv2Power) dashInvPv2Power.textContent = _fmtNum(inv.pv2_power, 'Вт', 0);
+
+        // EPS & Inverter block
+        if (dashInvEpsVoltage) dashInvEpsVoltage.textContent = _fmtNum(inv.eps_voltage, 'В', 1);
+        if (dashInvEpsFreq) dashInvEpsFreq.textContent = _fmtNum(inv.eps_freq, 'Гц', 2);
+        if (dashInvEpsPower) dashInvEpsPower.textContent = _fmtNum(inv.eps_power, 'Вт', 0);
+        if (dashInvInvPower) dashInvInvPower.textContent = _fmtNum(inv.inv_power, 'Вт', 0);
+        if (dashInvRecPower) dashInvRecPower.textContent = _fmtNum(inv.rec_power, 'Вт', 0);
+
+        // Temperatures & Serial numbers
+        if (dashInvTempInner) dashInvTempInner.textContent = _fmtNum(inv.temp_inner, '°C', 0);
+        if (dashInvTempRad1) dashInvTempRad1.textContent = _fmtNum(inv.temp_rad1, '°C', 0);
+        if (dashInvTempRad2) dashInvTempRad2.textContent = _fmtNum(inv.temp_rad2, '°C', 0);
+        if (dashInvSn) dashInvSn.textContent = inv.inverter_sn || '--';
+        if (dashInvDongleSn) dashInvDongleSn.textContent = inv.dongle_sn || '--';
+    }
+
+    async function refreshInverterNow() {
+        const btn = document.getElementById('btnDashInvRefresh');
+        if (btn) {
+            btn.disabled = true;
+            btn.innerHTML = '<span>⏳</span><span>Оновлення...</span>';
+        }
+        try {
+            const data = (window.GarageAPI && typeof window.GarageAPI.getInverter === 'function')
+                ? await window.GarageAPI.getInverter(true)
+                : await fetch('/api/inverter?refresh=1').then(r => r.json());
+            if (data) {
+                renderDashboardInverter(data.inverter || data);
+            }
+        } catch (err) {
+            console.warn('[Dashboard Inverter] Помилка оновлення:', err);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<span>🔄</span><span>Оновити зараз</span>';
+            }
+        }
+    }
+
+    const btnDashInvRefresh = document.getElementById('btnDashInvRefresh');
+    if (btnDashInvRefresh) {
+        btnDashInvRefresh.addEventListener('click', () => {
+            hapticFeedback();
+            refreshInverterNow();
+        });
+    }
+
+    // ==========================================
+    // 7-TILE HUB <-> FULLSCREEN SECTION ROUTER
+    // ==========================================
+    const SECTION_META = {
+        garage:    { icon: '🏠', title: 'Гараж',             subtitle: 'Освітлення, вентиляція та реле ESP32' },
+        sensors:   { icon: '🌡️', title: 'Датчики',           subtitle: 'Клімат 3 поверхів, BLE, RF 433 МГц та присутність' },
+        inverter:  { icon: '⚡', title: 'Інвертор',          subtitle: 'АКБ, мережа 220В, сонячні панелі PV та EPS' },
+        music:     { icon: '🔊', title: 'Музика / Колонки',  subtitle: 'JX-BT, JBL Clip 5, YouTube Music та Інтернет-радіо' },
+        projector: { icon: '📽️', title: 'Проектор / Медіа',  subtitle: 'Медіацентр HY350MAX, YouTube стрім та екран' },
+        assistant: { icon: '🎙️', title: 'Помічник AI',       subtitle: 'Голосові та текстові команди, налаштування TTS' },
+        admin:     { icon: '🛠️', title: 'Адмінка',           subtitle: 'Сервер SmartGarage 24/7, авторизація та переходи' }
+    };
+
+    const dashHomeView = document.getElementById('dashHomeView');
+    const dashSectionView = document.getElementById('dashSectionView');
+    const btnSectionBack = document.getElementById('btnSectionBack');
+    const brandHomeTrigger = document.getElementById('brandHomeTrigger');
+    const activeSectionIcon = document.getElementById('activeSectionIcon');
+    const activeSectionTitle = document.getElementById('activeSectionTitle');
+    const activeSectionSubtitle = document.getElementById('activeSectionSubtitle');
+    const sectionPanels = document.querySelectorAll('.dash-section-panel[data-section]');
+    const hubTiles = document.querySelectorAll('.hub-tile[data-section]');
+    const quickSecBtns = document.querySelectorAll('.quick-sec-btn[data-jump]');
+
+    function openSection(sectionId, updateHash = true) {
+        if (!SECTION_META[sectionId]) {
+            showHomeView(updateHash);
+            return;
+        }
+        activeSection = sectionId;
+        const meta = SECTION_META[sectionId];
+
+        if (dashHomeView) dashHomeView.hidden = true;
+        if (dashSectionView) dashSectionView.hidden = false;
+
+        sectionPanels.forEach(panel => {
+            const isMatch = panel.getAttribute('data-section') === sectionId;
+            panel.hidden = !isMatch;
+            panel.classList.toggle('active', isMatch);
+        });
+
+        quickSecBtns.forEach(btn => {
+            btn.classList.toggle('active', btn.getAttribute('data-jump') === sectionId);
+        });
+
+        if (activeSectionIcon) {
+            activeSectionIcon.textContent = meta.icon;
+            activeSectionIcon.classList.toggle('hex-badge-amber', sectionId === 'inverter');
+            activeSectionIcon.classList.toggle('hex-badge-cyan', sectionId !== 'inverter');
+        }
+        if (window.SmartGarageHUD && typeof window.SmartGarageHUD.pulseRadar === 'function') {
+            window.SmartGarageHUD.pulseRadar();
+        }
+        if (activeSectionTitle) activeSectionTitle.textContent = meta.title;
+        if (activeSectionSubtitle) activeSectionSubtitle.textContent = meta.subtitle;
+
+        if (updateHash) {
+            const targetHash = `#${sectionId}`;
+            if (window.location.hash !== targetHash) {
+                window.location.hash = targetHash;
+            }
+        }
+
+        if (sectionId === 'inverter' && !lastInverterData) {
+            refreshInverterNow();
+        }
+
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function showHomeView(updateHash = true) {
+        activeSection = null;
+        if (dashSectionView) dashSectionView.hidden = true;
+        if (dashHomeView) dashHomeView.hidden = false;
+
+        sectionPanels.forEach(panel => {
+            panel.hidden = true;
+            panel.classList.remove('active');
+        });
+        quickSecBtns.forEach(btn => btn.classList.remove('active'));
+
+        if (updateHash && window.location.hash) {
+            try {
+                window.history.pushState(null, '', window.location.pathname + window.location.search);
+            } catch (_) {
+                window.location.hash = '';
+            }
+        }
+
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function syncViewFromHash() {
+        const rawHash = (window.location.hash || '').replace(/^#/, '').trim().toLowerCase();
+        if (rawHash && SECTION_META[rawHash]) {
+            openSection(rawHash, false);
+        } else {
+            showHomeView(false);
+        }
+    }
+
+    hubTiles.forEach(tile => {
+        const secId = tile.getAttribute('data-section');
+        if (!secId) return;
+        tile.addEventListener('click', () => {
+            hapticFeedback(20);
+            openSection(secId, true);
+        });
+        tile.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                hapticFeedback(20);
+                openSection(secId, true);
+            }
+        });
+    });
+
+    quickSecBtns.forEach(btn => {
+        const secId = btn.getAttribute('data-jump');
+        if (!secId) return;
+        btn.addEventListener('click', () => {
+            hapticFeedback(15);
+            openSection(secId, true);
+        });
+    });
+
+    if (btnSectionBack) {
+        btnSectionBack.addEventListener('click', () => {
+            hapticFeedback(20);
+            showHomeView(true);
+        });
+    }
+
+    if (brandHomeTrigger) {
+        brandHomeTrigger.addEventListener('click', () => {
+            hapticFeedback(15);
+            showHomeView(true);
+        });
+        brandHomeTrigger.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                showHomeView(true);
+            }
+        });
+    }
+
+    window.addEventListener('hashchange', syncViewFromHash);
+    window.addEventListener('popstate', syncViewFromHash);
+
+    // Additional section-level action buttons (Garage & Admin)
+    const btnGarageEspLogs = document.getElementById('btnGarageEspLogs');
+    if (btnGarageEspLogs) {
+        btnGarageEspLogs.addEventListener('click', openEsp32Modal);
+    }
+    const btnAdminOpenEsp32 = document.getElementById('btnAdminOpenEsp32');
+    if (btnAdminOpenEsp32) {
+        btnAdminOpenEsp32.addEventListener('click', openEsp32Modal);
+    }
+    const btnAdminAuthAction = document.getElementById('btnAdminAuthAction');
+    if (btnAdminAuthAction) {
+        btnAdminAuthAction.addEventListener('click', async () => {
+            hapticFeedback();
+            const authed = await checkAuthSession();
+            if (authed) {
+                if (confirm('Ви увійшли як адміністратор. Бажаєте вийти з облікового запису?')) {
+                    try {
+                        await fetch('/api/admin/logout', { method: 'POST' });
+                    } catch { }
+                    sessionStorage.removeItem('sg_csrf_token');
+                    updateAuthUi(false);
+                }
+            } else {
+                openDashPinModal();
+            }
+        });
+    }
+
+    // Unified Escape key handler: modals first, then return from section to 7-tile home screen
     document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape' && modalEsp32 && modalEsp32.classList.contains('open')) {
+        if (e.key !== 'Escape') return;
+        const isPinOpen = dashPinModal && dashPinModal.style.display === 'flex';
+        if (isPinOpen) {
+            closeDashPinModal();
+            return;
+        }
+        if (climateModal && climateModal.classList.contains('open')) {
+            closeClimateModal();
+            return;
+        }
+        if (modalEsp32 && modalEsp32.classList.contains('open')) {
             closeEsp32Modal();
+            return;
+        }
+        if (activeSection !== null) {
+            showHomeView(true);
         }
     });
 
-    // Initial Load & Regular Polling
+    // Initial view sync & regular polling
+    syncViewFromHash();
+    updateAssistantHubTile();
     fetchTelemetry();
     loadMediaChips();
     loadRadioStations();

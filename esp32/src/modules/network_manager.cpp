@@ -154,18 +154,66 @@ void NetworkManager::publishRelayState(const char* zone, bool state) {
 
 void NetworkManager::publishRfRx(unsigned long code, unsigned int bits, unsigned int proto, unsigned int delay) {
     if (!mqttClient.connected()) return;
-    char buf[128];
-    snprintf(buf, sizeof(buf), "{\"code\":%lu,\"hex\":\"0x%lX\",\"bits\":%u,\"proto\":%u,\"delay\":%u}",
-             code, code, bits, proto, delay);
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "{\"v\":1,\"code\":%lu,\"hex\":\"0x%lX\",\"bit_length\":%u,\"bits\":%u,\"protocol\":%u,\"proto\":%u,\"pulse_length\":%u,\"delay\":%u}",
+             code, code, bits, bits, proto, proto, delay, delay);
+    mqttClient.publish(TOPIC_RF_EVENT, buf, false);
     mqttClient.publish(TOPIC_RF_RX, buf, false);
+}
+
+void NetworkManager::publishAck(const char* reqId, const char* status, const char* action, const char* target, const char* details, bool duplicate) {
+    if (!mqttClient.connected()) return;
+    JsonDocument doc;
+    doc["v"] = 1;
+    doc["req_id"] = reqId ? reqId : "";
+    doc["status"] = status ? status : "ok";
+    doc["action"] = action ? action : "";
+    doc["target"] = target ? target : "";
+    doc["duplicate"] = duplicate;
+    doc["details"] = details ? details : "";
+    String out;
+    serializeJson(doc, out);
+    mqttClient.publish(TOPIC_ACK, out.c_str(), false);
 }
 
 bool NetworkManager::isMqttConnected() {
     return mqttClient.connected();
 }
 
+struct AckCacheEntry {
+    String req_id;
+    String status;
+    String action;
+    String target;
+    String details;
+};
+
+static AckCacheEntry s_recentAckCache[16];
+static int s_recentAckNextIdx = 0;
+
+static int findCachedReqId(const String& reqId) {
+    if (reqId.length() == 0) return -1;
+    for (int i = 0; i < 16; i++) {
+        if (s_recentAckCache[i].req_id == reqId) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static void storeCachedAck(const String& reqId, const char* status, const char* action, const char* target, const char* details) {
+    if (reqId.length() == 0) return;
+    s_recentAckCache[s_recentAckNextIdx].req_id = reqId;
+    s_recentAckCache[s_recentAckNextIdx].status = status ? status : "ok";
+    s_recentAckCache[s_recentAckNextIdx].action = action ? action : "";
+    s_recentAckCache[s_recentAckNextIdx].target = target ? target : "";
+    s_recentAckCache[s_recentAckNextIdx].details = details ? details : "";
+    s_recentAckNextIdx = (s_recentAckNextIdx + 1) % 16;
+}
+
 static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
-    char msg[256];
+    char msg[320];
     unsigned int copyLen = (length < sizeof(msg) - 1) ? length : sizeof(msg) - 1;
     memcpy(msg, payload, copyLen);
     msg[copyLen] = '\0';
@@ -173,8 +221,66 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     String sMsg = String(msg);
     sMsg.trim();
 
-    // 1. Топік: smartgarage/relay/<zone>/set (ON/OFF/TOGGLE)
-    if (sTopic.startsWith("smartgarage/relay/") && sTopic.endsWith("/set")) {
+    // 1. Канонічний топік керування реле: smartgarage/esp32/cmd/relay
+    if (sTopic == TOPIC_CMD_RELAY) {
+        JsonDocument doc;
+        DeserializationError err = deserializeJson(doc, sMsg);
+        if (err) {
+            netManager.publishAck("", "error", "relay", "", "Invalid JSON payload", false);
+            return;
+        }
+        String reqId = doc["req_id"] | "";
+        String target = doc["target"] | "";
+        String action = doc["action"] | "";
+        target.toLowerCase();
+        action.toLowerCase();
+
+        int cachedIdx = findCachedReqId(reqId);
+        if (cachedIdx >= 0) {
+            netManager.publishAck(
+                reqId.c_str(),
+                s_recentAckCache[cachedIdx].status.c_str(),
+                s_recentAckCache[cachedIdx].action.c_str(),
+                s_recentAckCache[cachedIdx].target.c_str(),
+                s_recentAckCache[cachedIdx].details.c_str(),
+                true
+            );
+            return;
+        }
+
+        if (target == "light" || target == "main_light" || target == "garage_light") {
+            if (action == "on") gateCtrl.setLight(true);
+            else if (action == "off") gateCtrl.setLight(false);
+            else if (action == "toggle") gateCtrl.setLight(!gateCtrl.isLightOn());
+            else {
+                storeCachedAck(reqId, "error", action.c_str(), target.c_str(), "Unsupported relay action");
+                netManager.publishAck(reqId.c_str(), "error", action.c_str(), target.c_str(), "Unsupported relay action", false);
+                return;
+            }
+            netManager.publishRelayState("main_light", gateCtrl.isLightOn());
+            const char* det = gateCtrl.isLightOn() ? "Light relay ON" : "Light relay OFF";
+            storeCachedAck(reqId, "ok", action.c_str(), target.c_str(), det);
+            netManager.publishAck(reqId.c_str(), "ok", action.c_str(), target.c_str(), det, false);
+        } else if (target == "fan" || target == "basement_fan") {
+            if (action == "on") gateCtrl.setFan(true);
+            else if (action == "off") gateCtrl.setFan(false);
+            else if (action == "toggle") gateCtrl.setFan(!gateCtrl.isFanOn());
+            else {
+                storeCachedAck(reqId, "error", action.c_str(), target.c_str(), "Unsupported relay action");
+                netManager.publishAck(reqId.c_str(), "error", action.c_str(), target.c_str(), "Unsupported relay action", false);
+                return;
+            }
+            netManager.publishRelayState("basement_fan", gateCtrl.isFanOn());
+            const char* det = gateCtrl.isFanOn() ? "Fan relay ON" : "Fan relay OFF";
+            storeCachedAck(reqId, "ok", action.c_str(), target.c_str(), det);
+            netManager.publishAck(reqId.c_str(), "ok", action.c_str(), target.c_str(), det, false);
+        } else {
+            storeCachedAck(reqId, "error", action.c_str(), target.c_str(), "Unknown relay target");
+            netManager.publishAck(reqId.c_str(), "error", action.c_str(), target.c_str(), "Unknown relay target", false);
+        }
+    }
+    // 2. Legacy топік: smartgarage/relay/<zone>/set (ON/OFF/TOGGLE)
+    else if (sTopic.startsWith("smartgarage/relay/") && sTopic.endsWith("/set")) {
         int startIdx = 18; // length of "smartgarage/relay/"
         int endIdx = sTopic.length() - 4; // strip "/set"
         String zone = sTopic.substring(startIdx, endIdx);
@@ -193,17 +299,41 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
             netManager.publishRelayState("basement_fan", gateCtrl.isFanOn());
         }
     }
-    // 2. Топік: smartgarage/rf/tx (JSON або код)
-    else if (sTopic == TOPIC_RF_TX) {
+    // 3. Топік: smartgarage/esp32/cmd/rf_tx або smartgarage/rf/tx (JSON або код)
+    else if (sTopic == TOPIC_CMD_RF_TX || sTopic == TOPIC_RF_TX) {
         if (sMsg.startsWith("{")) {
             JsonDocument doc;
             DeserializationError err = deserializeJson(doc, sMsg);
             if (!err) {
+                String reqId = doc["req_id"] | "";
+                int cachedIdx = findCachedReqId(reqId);
+                if (cachedIdx >= 0) {
+                    netManager.publishAck(
+                        reqId.c_str(),
+                        s_recentAckCache[cachedIdx].status.c_str(),
+                        s_recentAckCache[cachedIdx].action.c_str(),
+                        s_recentAckCache[cachedIdx].target.c_str(),
+                        s_recentAckCache[cachedIdx].details.c_str(),
+                        true
+                    );
+                    return;
+                }
+
                 unsigned long code = doc["code"] | 0;
                 int repeats = doc["repeats"] | 10;
-                unsigned int delayUs = doc["delay"] | RF_PULSE_LENGTH;
+                unsigned int delayUs = doc["pulse_length"] | (doc["delay"] | RF_PULSE_LENGTH);
                 if (code > 0) {
-                    rfSubsystem.transmitCode(code, repeats, delayUs);
+                    RfTxResult txRes = rfSubsystem.transmitCode(code, repeats, delayUs);
+                    const char* st = txRes.tx_ok ? "ok" : "error";
+                    char det[64];
+                    snprintf(det, sizeof(det), "RF TX code %lu (tx_state=0x%02X)", code, txRes.tx_state);
+                    storeCachedAck(reqId, st, "rf_tx", "rf", det);
+                    if (reqId.length() > 0) {
+                        netManager.publishAck(reqId.c_str(), st, "rf_tx", "rf", det, false);
+                    }
+                } else if (reqId.length() > 0) {
+                    storeCachedAck(reqId, "error", "rf_tx", "rf", "Invalid RF code");
+                    netManager.publishAck(reqId.c_str(), "error", "rf_tx", "rf", "Invalid RF code", false);
                 }
             }
         } else {
@@ -211,7 +341,7 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
             if (code > 0) rfSubsystem.transmitCode(code, 10);
         }
     }
-    // 3. Загальна команда: smartgarage/esp32/command
+    // 4. Загальна команда: smartgarage/esp32/command
     else {
         netManager.processSerialCommand(sMsg);
     }
@@ -229,6 +359,8 @@ void NetworkManager::reconnectMqtt() {
     if (mqttClient.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASSWORD, TOPIC_STATUS, 1, true, "offline")) {
         mqttClient.publish(TOPIC_STATUS, "online", true);
         mqttClient.subscribe(TOPIC_COMMAND);
+        mqttClient.subscribe(TOPIC_CMD_RELAY);
+        mqttClient.subscribe(TOPIC_CMD_RF_TX);
         mqttClient.subscribe(TOPIC_RF_TX);
         mqttClient.subscribe(TOPIC_RELAY_SET);
         Serial.println("[MQTT] З'єднання успішно встановлено!");

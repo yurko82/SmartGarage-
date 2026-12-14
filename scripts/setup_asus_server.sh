@@ -73,12 +73,34 @@ usermod -aG dialout "$TARGET_USER" || true
 # ------------------------------------------------------------------------------
 # 4. Встановлення Tailscale
 # ------------------------------------------------------------------------------
-echo -e "\n${YELLOW}🌐 [4/4] Встановлення Tailscale...${NC}"
+echo -e "\n${YELLOW}🌐 [4/5] Встановлення Tailscale...${NC}"
 if ! command -v tailscale &> /dev/null; then
     curl -fsSL https://tailscale.com/install.sh | sh
     systemctl enable --now tailscaled
 else
     echo "Tailscale вже встановлено."
+fi
+
+# ------------------------------------------------------------------------------
+# 5. Налаштування канонічного systemd --user сервісу SmartGarage
+# ------------------------------------------------------------------------------
+echo -e "\n${YELLOW}⚙️  [5/5] Налаштування systemd --user сервісу smartgarage...${NC}"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+USER_SYSTEMD_DIR="${TARGET_HOME}/.config/systemd/user"
+install -d -o "$TARGET_USER" -g "$TARGET_USER" "$USER_SYSTEMD_DIR" "${USER_SYSTEMD_DIR}/smartgarage.service.d"
+install -m 0644 -o "$TARGET_USER" -g "$TARGET_USER" \
+    "$REPO_ROOT/config/systemd/smartgarage.service" \
+    "${USER_SYSTEMD_DIR}/smartgarage.service"
+install -m 0644 -o "$TARGET_USER" -g "$TARGET_USER" \
+    "$REPO_ROOT/config/systemd/smartgarage.service.d/override.conf" \
+    "${USER_SYSTEMD_DIR}/smartgarage.service.d/override.conf"
+
+loginctl enable-linger "$TARGET_USER" || true
+TARGET_UID="$(id -u "$TARGET_USER")"
+if [ -d "/run/user/${TARGET_UID}" ]; then
+    sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" systemctl --user daemon-reload || true
+    sudo -u "$TARGET_USER" XDG_RUNTIME_DIR="/run/user/${TARGET_UID}" systemctl --user enable --now smartgarage.service || true
 fi
 
 echo -e "\n${GREEN}====================================================================${NC}"

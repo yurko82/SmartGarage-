@@ -42,7 +42,7 @@
 ```
 
 ### 2.3. Події радіоприймача 433 МГц (RF RX)
-* **Топік:** `smartgarage/esp32/rf/event`
+* **Топік:** `smartgarage/esp32/rf/event` (legacy-сумісність: `smartgarage/rf/rx`)
 * **QoS:** 1, **Retain:** `false`
 * **Приклад схеми:**
 ```json
@@ -74,21 +74,21 @@
 
 ## 3. Команди та керування (Сервер → ESP32)
 
-### 3.1. Керування світлом та воротами
-* **Топік команд:** `smartgarage/esp32/cmd/relay`
+### 3.1. Керування реле (світло, вентиляція)
+* **Топік команд:** `smartgarage/esp32/cmd/relay` (legacy-сумісність: `smartgarage/relay/+/set`)
 * **QoS:** 1, **Retain:** `false`
 * **Приклад схеми:**
 ```json
 {
   "v": 1,
   "target": "light",
-  "action": "toggle",
+  "action": "on",
   "req_id": "req-987654"
 }
 ```
 
 ### 3.2. Передача RF-команд 433 МГц (CC1101 TX)
-* **Топік команд:** `smartgarage/esp32/cmd/rf_tx`
+* **Топік команд:** `smartgarage/esp32/cmd/rf_tx` (legacy-сумісність: `smartgarage/rf/tx`)
 * **QoS:** 1, **Retain:** `false`
 * **Приклад схеми:**
 ```json
@@ -106,13 +106,16 @@
 ### 3.3. Підтвердження виконання (ESP32 → Сервер)
 * **Топік:** `smartgarage/esp32/ack`
 * **QoS:** 1, **Retain:** `false`
+* **Правило:** Простий `PUBACK` брокера **не є** підтвердженням фізичної дії. Сервер оновлює `reported` стан лише після отримання цього повідомлення з відповідним `req_id` та `"status": "ok"`. При повторній доставці того ж `req_id` ESP32 не виконує дію вдруге, а повертає ACK з `"duplicate": true`.
 * **Приклад схеми:**
 ```json
 {
   "v": 1,
   "req_id": "req-123456",
   "status": "ok",
-  "action": "rf_tx",
-  "details": "Transmitted 24-bit code 1122334"
+  "target": "light",
+  "action": "on",
+  "duplicate": false,
+  "details": "Relay light set to ON"
 }
 ```

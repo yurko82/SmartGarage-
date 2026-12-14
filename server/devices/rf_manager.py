@@ -73,7 +73,9 @@ class RfManager:
     def __init__(self, config_path: Path | None = None, dedup_window_sec: float = 0.8):
         self._custom_config_path = Path(config_path) if config_path else None
         self.dedup_window_sec = dedup_window_sec
+        self.allow_rf_turn_on: bool = False
         self.mappings: dict[str, dict[str, Any]] = {}
+        self.pending_mappings: dict[str, dict[str, Any]] = {}
         self.relays: dict[str, dict[str, Any]] = {}
 
         # In-memory tracking for deduplication & diagnostics
@@ -109,9 +111,11 @@ class RfManager:
             with open(self.config_path, encoding="utf-8") as f:
                 data = json.load(f)
                 self.mappings = data.get("mappings", {})
+                self.pending_mappings = data.get("pending_mappings", {})
                 self.relays = data.get("relays", {})
                 settings = data.get("settings", {})
                 self.dedup_window_sec = float(settings.get("dedup_window_sec", self.dedup_window_sec))
+                self.allow_rf_turn_on = bool(settings.get("allow_rf_turn_on", False))
 
             # Ensure default relays exist if empty
             if not self.relays:
@@ -122,36 +126,47 @@ class RfManager:
         except Exception as e:
             logger.error(f"Failed to read RF mappings from {self.config_path}: {e}")
             self.mappings = {}
+            self.pending_mappings = {}
             self.relays = {}
 
     def _init_default_mappings(self) -> None:
-        """Create initial schema with default buttons and relays."""
+        """Create initial schema with learned RX buttons, pending templates, and TX relays."""
         self.mappings = {
-            "15835393": {
-                "code": 15835393,
-                "hex": "0xF1A101",
-                "name": "Пульт Кнопка A (Підвал: Світло)",
+            "8100072": {
+                "code": 8100072,
+                "hex": "0x7B98E8",
+                "name": "Кнопка 0x7B98E8 (Підвал: Світло)",
                 "zone": "basement_light",
                 "action": "off",
                 "enabled": True,
                 "protocol": 1,
                 "bits": 24,
-                "delay": 320,
+                "delay": 355,
                 "created_at": time.time(),
                 "last_triggered": None
             },
-            "15835394": {
-                "code": 15835394,
-                "hex": "0xF1A102",
-                "name": "Пульт Кнопка B (2-й поверх: Світло)",
-                "zone": "floor2_light",
+            "8100068": {
+                "code": 8100068,
+                "hex": "0x7B98E4",
+                "name": "Кнопка 0x7B98E4 (Підвал: Вентиляція)",
+                "zone": "basement_fan",
                 "action": "off",
                 "enabled": True,
                 "protocol": 1,
                 "bits": 24,
-                "delay": 320,
+                "delay": 355,
                 "created_at": time.time(),
                 "last_triggered": None
+            }
+        }
+        self.pending_mappings = {
+            "floor2_light": {
+                "code": None,
+                "zone": "floor2_light",
+                "action": "off",
+                "enabled": False,
+                "status": "needs_physical_learning",
+                "note": "Потрібне фізичне навчання кнопки пульта 2-го поверху"
             }
         }
         self._populate_default_relays()
@@ -227,9 +242,10 @@ class RfManager:
                 "updated_at": time.time(),
                 "settings": {
                     "dedup_window_sec": self.dedup_window_sec,
-                    "allow_rf_turn_on": False
+                    "allow_rf_turn_on": bool(self.allow_rf_turn_on)
                 },
                 "mappings": self.mappings,
+                "pending_mappings": self.pending_mappings,
                 "relays": self.relays
             }
             tmp_path = self.config_path.with_suffix(".tmp")
@@ -245,6 +261,36 @@ class RfManager:
     def get_mappings(self) -> dict[str, dict[str, Any]]:
         return dict(self.mappings)
 
+    def get_pending_mappings(self) -> dict[str, dict[str, Any]]:
+        return dict(self.pending_mappings)
+
+    def get_zones_status(self) -> dict[str, dict[str, Any]]:
+        """Повернути статус кожної зони: активний RX-мапінг, pending-шаблон або TX-реле."""
+        status_map: dict[str, dict[str, Any]] = {}
+        for zone in VALID_ZONES:
+            active_codes = [
+                m for m in self.mappings.values()
+                if m.get("zone") == zone and m.get("enabled", True)
+            ]
+            pending = self.pending_mappings.get(zone)
+            relay = self.get_relay_by_zone(zone)
+            if active_codes:
+                z_status = "ready"
+            elif pending:
+                z_status = pending.get("status", "needs_physical_learning")
+            else:
+                z_status = "unmapped"
+            status_map[zone] = {
+                "zone": zone,
+                "description": ZONE_DESCRIPTIONS.get(zone, zone),
+                "status": z_status,
+                "active_mappings": active_codes,
+                "pending_mapping": pending,
+                "has_relay": relay is not None,
+                "relay_id": relay.get("id") if relay else None,
+            }
+        return status_map
+
     def set_mapping(
         self,
         code: int,
@@ -258,20 +304,34 @@ class RfManager:
     ) -> bool:
         """
         Register or update a button-to-zone mapping.
-        STRICT SAFETY: action is guaranteed to be 'off'.
+        Validates action explicitly: only 'off' (or 'on' when allow_rf_turn_on=True) is permitted.
+        'toggle' or unknown actions always raise ValueError.
         """
         if zone not in VALID_ZONES:
             raise ValueError(f"Invalid zone '{zone}'. Must be one of {VALID_ZONES}")
 
-        safe_action = "off"
-        code_str = str(code)
+        if code is None or int(code) <= 0:
+            raise ValueError("RF code must be a positive integer")
+
+        action_norm = str(action or "").strip().lower()
+        if action_norm not in ("off", "on"):
+            raise ValueError(
+                f"Invalid RF action '{action}'. Only 'off' or 'on' are supported (never 'toggle')."
+            )
+        if action_norm == "on" and not self.allow_rf_turn_on:
+            raise ValueError(
+                "RF action 'on' is disabled (settings.allow_rf_turn_on is False)."
+            )
+
+        code_int = int(code)
+        code_str = str(code_int)
 
         self.mappings[code_str] = {
-            "code": int(code),
-            "hex": hex(int(code)).upper().replace("X", "x"),
-            "name": name or f"Кнопка {hex(int(code))}",
+            "code": code_int,
+            "hex": hex(code_int).upper().replace("X", "x"),
+            "name": name or f"Кнопка {hex(code_int)}",
             "zone": zone,
-            "action": safe_action,
+            "action": action_norm,
             "enabled": bool(enabled),
             "protocol": int(protocol),
             "bits": int(bits),
@@ -279,6 +339,8 @@ class RfManager:
             "created_at": time.time(),
             "last_triggered": None
         }
+        if bool(enabled) and zone in self.pending_mappings:
+            del self.pending_mappings[zone]
         return self.save_mappings()
 
     def delete_mapping(self, code: int) -> bool:
@@ -416,7 +478,9 @@ class RfManager:
             "last_rx_code": self.stats["last_rx_code"],
             "log_size": len(self.activity_log),
             "relays_count": len(self.relays),
-            "mappings_count": len(self.mappings)
+            "mappings_count": len(self.mappings),
+            "pending_mappings_count": len(self.pending_mappings),
+            "allow_rf_turn_on": bool(self.allow_rf_turn_on),
         }
 
     # --- LEARNING & DIAGNOSTICS ---
@@ -465,14 +529,15 @@ class RfManager:
     def process_rf_event(
         self,
         event_data: dict[str, Any],
-        callback_zone_off: Callable[[str], bool] | None = None
+        callback_zone_off: Callable[[str], bool] | None = None,
+        callback_zone_action: Callable[[str, str], bool] | None = None,
     ) -> dict[str, Any]:
         """
         Process an incoming RF event.
         1. Checks deduplication window.
         2. Logs to activity log.
         3. If learning mode active, records event into buffer.
-        4. If button is mapped and action == 'off', executes callback_zone_off(zone).
+        4. Validates mapped action ('off', or 'on' if allow_rf_turn_on is True) and executes callback.
         """
         code = event_data.get("code")
         if not code:
@@ -557,26 +622,27 @@ class RfManager:
             }
 
         zone = mapping.get("zone")
-        action = mapping.get("action", "off")
+        action = str(mapping.get("action", "off")).strip().lower()
         btn_name = mapping.get("name", f"Кнопка {hex(code)}")
 
-        # STRICT SAFETY: Only 'off' is ever permitted via RF button events
-        if action != "off":
-            logger.warning(f"Rejected non-off action '{action}' for RF code {code}")
+        # Validate action against policy (never toggle; 'on' requires allow_rf_turn_on=True)
+        if action not in ("off", "on") or (action == "on" and not self.allow_rf_turn_on):
+            logger.warning(f"Rejected RF action '{action}' for RF code {code} (allow_rf_turn_on={self.allow_rf_turn_on})")
+            reason = "action_on_disabled" if action == "on" else "action_not_allowed"
             self.log_activity(
                 direction="RX",
                 code=code,
                 zone=zone,
                 action="rejected",
                 status="error",
-                details=f"Відхилено дію '{action}' (дозволено лише 'off')",
+                details=f"Відхилено дію '{action}' (allow_rf_turn_on={self.allow_rf_turn_on})",
                 protocol=protocol,
                 bits=bits,
                 delay=delay
             )
             return {
                 "status": "rejected",
-                "reason": "action_must_be_off",
+                "reason": reason,
                 "action_taken": False
             }
 
@@ -603,24 +669,29 @@ class RfManager:
                 "action_taken": False
             }
 
-        # First packet of new press: execute OFF action
+        # First packet of new press: execute validated action
         executed = False
-        if callback_zone_off and zone in VALID_ZONES:
+        if zone in VALID_ZONES:
             try:
-                executed = callback_zone_off(zone)
-                mapping["last_triggered"] = now
-                logger.info(f"RF Event: Executed 'off' for zone '{zone}' (button '{btn_name}', code={code})")
+                if callback_zone_action is not None:
+                    executed = bool(callback_zone_action(zone, action))
+                elif action == "off" and callback_zone_off is not None:
+                    executed = bool(callback_zone_off(zone))
+                if executed:
+                    mapping["last_triggered"] = now
+                logger.info(f"RF Event: Executed '{action}' for zone '{zone}' (button '{btn_name}', code={code})")
             except Exception as e:
-                logger.error(f"Error executing zone off callback for {zone}: {e}")
+                logger.error(f"Error executing zone '{action}' callback for {zone}: {e}")
 
+        action_verb = "вимкнення" if action == "off" else "увімкнення"
         self.log_activity(
             direction="RX",
             code=code,
             zone=zone,
             zone_title=btn_name,
-            action="off",
+            action=action,
             status="success" if executed else "error",
-            details=f"Виконано вимкнення зони {ZONE_DESCRIPTIONS.get(str(zone or ''), str(zone or ''))}",
+            details=f"Виконано {action_verb} зони {ZONE_DESCRIPTIONS.get(str(zone or ''), str(zone or ''))}",
             protocol=protocol,
             bits=bits,
             delay=delay,
@@ -631,7 +702,7 @@ class RfManager:
             "status": "executed" if executed else "failed",
             "code": code,
             "zone": zone,
-            "action": "off",
+            "action": action,
             "action_taken": executed,
             "repeats": 1
         }

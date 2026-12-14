@@ -1,58 +1,569 @@
 /* ==========================================================================
-   Smart Garage — Unified Theme & Design System Tokens
-   Shared between Chat Assistant (index.html) and Floor Touch Dashboard (dashboard.html)
+   Smart Garage — Holographic Industrial HUD Design System (theme.css)
+   Спільна тема, жива багатошарова HUD-сцена, гексагональні значки та ефекти
+   для головної панелі (/) та тач-дашборду (/dashboard)
    ========================================================================== */
 
 :root {
-    /* Base surfaces — з index.html (менш агресивний, ніж #070b14) */
-    --bg-main: #0f172a;
-    --bg-surface: #1e293b;
-    --bg-surface-hover: #334155;
-    --border-color: #334155;
+    /* Глибокий атмосферний фон: темний бірюзово-антрацитовий */
+    --bg-void: #030b10;
+    --bg-main: #041119;
+    --bg-deep: #051620;
+    --bg-horizon: #082433;
 
-    /* Text — --text-muted освітлений з #64748b до #94a3b8 для WCAG AA контрасту на --bg-main */
-    --text-primary: #f8fafc;
-    --text-secondary: #94a3b8;
-    --text-muted: #94a3b8;
+    /* Напівпрозоре темне ціанове скло */
+    --bg-glass: rgba(5, 22, 34, 0.74);
+    --bg-glass-strong: rgba(6, 28, 42, 0.84);
+    --bg-glass-hover: rgba(9, 40, 58, 0.88);
+    --bg-surface: rgba(6, 26, 40, 0.78);
+    --bg-surface-hover: rgba(10, 42, 62, 0.86);
 
-    /* Primary accent (бренд, кнопки, посилання) */
-    --accent: #38bdf8;
-    --accent-hover: #0ea5e9;
+    /* Світні ціанові та бурштинові межі */
+    --border-color: rgba(0, 229, 255, 0.28);
+    --border-strong: rgba(0, 229, 255, 0.52);
+    --border-amber: rgba(255, 179, 0, 0.48);
+    --inner-highlight: inset 0 1px 0 rgba(125, 249, 255, 0.22);
 
-    /* Semantic accents — лише для СТАНІВ (успіх/тривога/попередження), не декор за замовчуванням */
-    --success: #22c55e;
-    --danger: #ef4444;
-    --warning: #f59e0b;
-    --info: #38bdf8;
+    /* Типографіка — високий контраст WCAG AA+ */
+    --text-primary: #ecfeff;
+    --text-bright: #f0faff;
+    --text-secondary: #8ecae0;
+    --text-muted: #72b5cc;
+    --text-glow-cyan: 0 0 14px rgba(0, 229, 255, 0.42);
+    --text-glow-amber: 0 0 14px rgba(255, 179, 0, 0.48);
 
-    /* Domain-specific accents (клімат, мультимедіа, сенсори) */
-    --accent-blue: #38bdf8;
-    --accent-cyan: #06b6d4;
-    --accent-green: #22c55e;
-    --accent-amber: #f59e0b;
-    --accent-red: #ef4444;
-    --accent-purple: #8b5cf6;
-    --accent-pink: #ec4899;
+    /* Головний акцент — Голографічний Ціан / Електрична Аква */
+    --accent: #00e5ff;
+    --accent-bright: #38f6ff;
+    --accent-hover: #7df9ff;
+    --accent-deep: #00b8d4;
 
-    /* Unified radius scale — компроміс між 6/10/14 і 10/16/24 */
+    /* Другий акцент — Розплавлений Бурштин / Електричне Золото */
+    --amber: #ffb300;
+    --amber-bright: #ffd54f;
+    --amber-deep: #ff9100;
+    --amber-hot: #ff6f00;
+
+    /* Семантичні статуси */
+    --success: #00f5a0;
+    --danger: #ff4d6d;
+    --warning: #ffb300;
+    --info: #00e5ff;
+
+    /* Доменні акценти (гармонізовані з палітрою Ціан + Бурштин) */
+    --accent-blue: #38f6ff;
+    --accent-cyan: #00e5ff;
+    --accent-green: #00f5a0;
+    --accent-amber: #ffb300;
+    --accent-red: #ff4d6d;
+    --accent-purple: #7df9ff;
+    --accent-pink: #ff9100;
+
+    /* Радіуси */
     --radius-sm: 8px;
     --radius-md: 12px;
-    --radius-lg: 18px;
+    --radius-lg: 16px;
     --radius-full: 9999px;
 
-    /* Glow — opt-in утиліта, застосовувати ТІЛЬКИ на активні/критичні елементи (тривога, активний сценарій), не на кожну картку */
-    --glow-danger: 0 0 25px rgba(239, 68, 68, 0.35);
-    --glow-success: 0 0 25px rgba(34, 197, 94, 0.35);
-    --glow-warning: 0 0 25px rgba(245, 158, 11, 0.35);
-    --glow-info: 0 0 25px rgba(56, 189, 248, 0.35);
+    /* Світлові ореоли */
+    --glow-cyan: 0 0 22px rgba(0, 229, 255, 0.34);
+    --glow-amber: 0 0 24px rgba(255, 179, 0, 0.38);
+    --glow-danger: 0 0 24px rgba(255, 77, 109, 0.4);
+    --glow-success: 0 0 22px rgba(0, 245, 160, 0.34);
+    --glow-warning: var(--glow-amber);
+    --glow-info: var(--glow-cyan);
 
-    /* Backwards-compatibility aliases for existing component styles */
-    --bg-card: var(--bg-surface);
-    --bg-card-hover: var(--bg-surface-hover);
+    /* Зворотна сумісність із компонентами */
+    --bg-card: var(--bg-glass);
+    --bg-card-hover: var(--bg-glass-hover);
     --border-card: var(--border-color);
     --border-active: var(--accent);
 
-    --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Open Sans", "Helvetica Neue", sans-serif;
+    --font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, "Helvetica Neue", sans-serif;
+}
+
+/* ==========================================================================
+   БАГАТОШАРОВА ЖИВА ФОНОВА HUD-СЦЕНА (.hud-backdrop)
+   ========================================================================== */
+.hud-backdrop {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    overflow: hidden;
+    background:
+        radial-gradient(ellipse 85% 60% at 50% 18%, rgba(8, 36, 51, 0.92) 0%, rgba(5, 22, 32, 0.96) 52%, #030b10 100%);
+}
+
+/* Шар 1: Об'ємна дрейфуюча бірюзово-смарагдова небула + нижнє бурштинове свічення */
+.hud-nebula {
+    position: absolute;
+    inset: -12%;
+    background:
+        radial-gradient(ellipse 46% 36% at 22% 28%, rgba(0, 212, 235, 0.16) 0%, rgba(0, 184, 212, 0.05) 48%, transparent 74%),
+        radial-gradient(ellipse 50% 38% at 78% 24%, rgba(56, 246, 255, 0.14) 0%, rgba(0, 229, 255, 0.04) 50%, transparent 76%),
+        radial-gradient(ellipse 56% 32% at 50% 58%, rgba(0, 212, 235, 0.13) 0%, transparent 72%),
+        radial-gradient(ellipse 75% 24% at 50% 100%, rgba(255, 145, 0, 0.14) 0%, rgba(255, 179, 0, 0.05) 52%, transparent 78%);
+    filter: blur(18px);
+    animation: hudNebulaDrift 22s ease-in-out infinite alternate;
+    will-change: transform, opacity;
+}
+
+.hud-nebula::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(circle at 35% 42%, rgba(0, 245, 160, 0.07) 0%, transparent 45%),
+        radial-gradient(circle at 68% 62%, rgba(0, 229, 255, 0.09) 0%, transparent 42%);
+    animation: hudNebulaPulse 14s ease-in-out infinite alternate;
+}
+
+@keyframes hudNebulaDrift {
+    0%   { transform: translate3d(-1.5%, -1%, 0) scale(1); opacity: 0.88; }
+    50%  { transform: translate3d(1.2%, 1.4%, 0) scale(1.04); opacity: 1; }
+    100% { transform: translate3d(-0.8%, 0.6%, 0) scale(1.02); opacity: 0.92; }
+}
+
+@keyframes hudNebulaPulse {
+    0%   { opacity: 0.55; transform: scale(1); }
+    100% { opacity: 0.95; transform: scale(1.06); }
+}
+
+/* Шар 2: Голографічна перспективна скляна сітка-підлога */
+.hud-grid-floor {
+    position: absolute;
+    left: -10%;
+    right: -10%;
+    bottom: -4%;
+    height: 36vh;
+    min-height: 210px;
+    max-height: 340px;
+    perspective: 520px;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.62) 55%, rgba(0, 0, 0, 0) 100%);
+    mask-image: linear-gradient(to top, rgba(0, 0, 0, 0.96) 0%, rgba(0, 0, 0, 0.62) 55%, rgba(0, 0, 0, 0) 100%);
+}
+
+.hud-grid-plane {
+    position: absolute;
+    inset: -30% -10% 0 -10%;
+    transform: rotateX(68deg);
+    transform-origin: center bottom;
+    background-image:
+        linear-gradient(to right, rgba(0, 229, 255, 0.24) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(0, 229, 255, 0.24) 1px, transparent 1px),
+        linear-gradient(to top, rgba(0, 229, 255, 0.14) 0%, rgba(0, 184, 212, 0.04) 55%, transparent 100%);
+    background-size: 56px 46px, 56px 46px, 100% 100%;
+    background-position: center bottom;
+    animation: hudGridScroll 18s linear infinite;
+    box-shadow: inset 0 24px 60px rgba(0, 229, 255, 0.16);
+}
+
+@keyframes hudGridScroll {
+    0%   { background-position: 0 0, 0 0, 0 0; }
+    100% { background-position: 0 46px, 0 46px, 0 0; }
+}
+
+.hud-grid-horizon {
+    position: absolute;
+    left: 6%;
+    right: 6%;
+    bottom: 22vh;
+    height: 2px;
+    background: linear-gradient(
+        90deg,
+        transparent 0%,
+        rgba(0, 229, 255, 0.16) 18%,
+        rgba(125, 249, 255, 0.68) 50%,
+        rgba(0, 229, 255, 0.16) 82%,
+        transparent 100%
+    );
+    box-shadow: 0 0 24px rgba(0, 229, 255, 0.52), 0 0 48px rgba(0, 184, 212, 0.28);
+    opacity: 0.6;
+}
+
+/* Шар 3: Анімовані SVG-доріжки мікросхеми (PCB Circuit Traces) */
+.hud-pcb-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0.78;
+}
+
+.pcb-trace-cyan {
+    fill: none;
+    stroke: rgba(0, 229, 255, 0.24);
+    stroke-width: 1.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.pcb-trace-amber {
+    fill: none;
+    stroke: rgba(255, 179, 0, 0.34);
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.pcb-pulse-cyan {
+    fill: none;
+    stroke: #38f6ff;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 46 340;
+    filter: drop-shadow(0 0 6px rgba(0, 229, 255, 0.92));
+    animation: hudPcbPulseCyan 7.5s linear infinite;
+}
+
+.pcb-pulse-cyan.delay-1 {
+    animation-delay: -2.4s;
+    animation-duration: 9s;
+}
+
+.pcb-pulse-cyan.delay-2 {
+    animation-delay: -4.8s;
+    animation-duration: 8.2s;
+}
+
+.pcb-pulse-amber {
+    fill: none;
+    stroke: #ffd54f;
+    stroke-width: 2.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 54 310;
+    filter: drop-shadow(0 0 8px rgba(255, 179, 0, 0.95));
+    animation: hudPcbPulseAmber 6.2s linear infinite;
+}
+
+.pcb-pulse-amber.delay-1 {
+    animation-delay: -3.1s;
+    animation-duration: 7.4s;
+}
+
+@keyframes hudPcbPulseCyan {
+    from { stroke-dashoffset: 386; }
+    to   { stroke-dashoffset: 0; }
+}
+
+@keyframes hudPcbPulseAmber {
+    from { stroke-dashoffset: 364; }
+    to   { stroke-dashoffset: 0; }
+}
+
+.pcb-node-cyan {
+    fill: #7df9ff;
+    filter: drop-shadow(0 0 6px rgba(0, 229, 255, 0.95));
+    animation: hudNodeBlink 3.6s ease-in-out infinite;
+}
+
+.pcb-node-amber {
+    fill: #ffd54f;
+    filter: drop-shadow(0 0 7px rgba(255, 179, 0, 0.95));
+    animation: hudNodeBlink 2.9s ease-in-out infinite alternate;
+}
+
+@keyframes hudNodeBlink {
+    0%, 100% { opacity: 0.48; }
+    50%      { opacity: 1; }
+}
+
+/* Шар 4: Canvas-частинки та іскри */
+.hud-particles-canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+/* ==========================================================================
+   ГЕКСАГОНАЛЬНІ СВІТНІ ЗНАЧКИ (.hex-badge, .hex-badge-cyan, .hex-badge-amber)
+   Шестикутник із подвійним неоновим контуром за референсом
+   ========================================================================== */
+.hex-badge {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 50px;
+    flex-shrink: 0;
+    isolation: isolate;
+    background: transparent !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), filter 0.24s ease;
+}
+
+.hex-badge::before,
+.hex-badge::after {
+    content: "";
+    position: absolute;
+    clip-path: polygon(50% 0%, 93% 25%, 93% 75%, 50% 100%, 7% 75%, 7% 25%);
+    pointer-events: none;
+    transition: opacity 0.24s ease, transform 0.24s ease;
+}
+
+/* Зовнішній неоновий шестикутний обід */
+.hex-badge::before {
+    inset: 0;
+    z-index: -2;
+    background: linear-gradient(145deg, var(--hex-ring-hi, #7df9ff) 0%, var(--hex-ring, #00e5ff) 55%, var(--hex-ring-lo, #00b8d4) 100%);
+}
+
+/* Внутрішнє темне скляне ядро зі світним відблиском */
+.hex-badge::after {
+    inset: 2.5px;
+    z-index: -1;
+    background:
+        radial-gradient(circle at 50% 24%, var(--hex-core-glow, rgba(0, 229, 255, 0.32)) 0%, rgba(4, 18, 28, 0.94) 76%);
+}
+
+.hex-badge > * {
+    position: relative;
+    z-index: 1;
+}
+
+.hex-badge-cyan {
+    --hex-ring-hi: #7df9ff;
+    --hex-ring: #00e5ff;
+    --hex-ring-lo: #00b8d4;
+    --hex-core-glow: rgba(0, 229, 255, 0.34);
+    color: #ecfeff;
+    filter:
+        drop-shadow(0 0 6px rgba(0, 229, 255, 0.55))
+        drop-shadow(0 0 14px rgba(0, 184, 212, 0.32));
+}
+
+.hex-badge-amber {
+    --hex-ring-hi: #ffd54f;
+    --hex-ring: #ffb300;
+    --hex-ring-lo: #ff6f00;
+    --hex-core-glow: rgba(255, 179, 0, 0.36);
+    color: #fff8e1;
+    filter:
+        drop-shadow(0 0 7px rgba(255, 179, 0, 0.62))
+        drop-shadow(0 0 16px rgba(255, 111, 0, 0.36));
+}
+
+.hex-badge-sm {
+    width: 34px;
+    height: 38px;
+    font-size: 1rem !important;
+}
+
+.hex-badge-lg {
+    width: 54px;
+    height: 60px;
+    font-size: 1.65rem !important;
+}
+
+.hex-badge:hover,
+.hub-tile:hover .hex-badge {
+    transform: translateY(-1px) scale(1.05);
+}
+
+/* ==========================================================================
+   HUD-КУТНИКИ (┌ ┐ └ ┘) ТА СКЛЯНІ ПАНЕЛІ
+   ========================================================================== */
+.hud-corners {
+    position: relative;
+    background-image:
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72))),
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72))),
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72))),
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72))),
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72))),
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72))),
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72))),
+        linear-gradient(var(--hud-corner-color, rgba(0, 229, 255, 0.72)), var(--hud-corner-color, rgba(0, 229, 255, 0.72)));
+    background-repeat: no-repeat;
+    background-size:
+        12px 1.5px, 1.5px 12px,
+        12px 1.5px, 1.5px 12px,
+        12px 1.5px, 1.5px 12px,
+        12px 1.5px, 1.5px 12px;
+    background-position:
+        top left, top left,
+        top right, top right,
+        bottom left, bottom left,
+        bottom right, bottom right;
+}
+
+.hud-corners-amber {
+    --hud-corner-color: rgba(255, 179, 0, 0.85);
+}
+
+/* Інтерактивне підсвічування під курсором (--mx, --my) */
+.hud-spot-active {
+    background-image: radial-gradient(
+        260px circle at var(--mx, 50%) var(--my, 50%),
+        var(--hud-spot-color, rgba(0, 229, 255, 0.14)),
+        transparent 68%
+    );
+}
+
+.inverter-card.hud-spot-active,
+.hub-tile-inverter.hud-spot-active,
+.inv-battery-hero.hud-spot-active {
+    --hud-spot-color: rgba(255, 179, 0, 0.18);
+}
+
+/* Енергетичний імпульс-хвиля (ripple) */
+.hud-ripple {
+    position: absolute;
+    border-radius: 50%;
+    pointer-events: none;
+    z-index: 4;
+    background: radial-gradient(circle, rgba(125, 249, 255, 0.45) 0%, rgba(0, 229, 255, 0.16) 45%, transparent 72%);
+    transform: scale(0);
+    opacity: 0.9;
+    animation: hudRippleExpand 0.65s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.hud-ripple-amber {
+    background: radial-gradient(circle, rgba(255, 213, 79, 0.5) 0%, rgba(255, 179, 0, 0.2) 45%, transparent 72%);
+}
+
+@keyframes hudRippleExpand {
+    to {
+        transform: scale(1.15);
+        opacity: 0;
+    }
+}
+
+/* Живий енергопотік для прогрес-барів АКБ інвертора */
+@keyframes hudEnergyFlow {
+    0%   { background-position: 0% 50%; }
+    100% { background-position: 200% 50%; }
+}
+
+/* ==========================================================================
+   ЖИВИЙ МІКРОВІДЖЕТ 1: ГОЛОГРАФІЧНИЙ РАДАР (.hud-radar)
+   ========================================================================== */
+.hud-radar {
+    position: relative;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background:
+        radial-gradient(circle, rgba(0, 229, 255, 0.22) 0%, rgba(4, 18, 28, 0.85) 70%);
+    border: 1px solid rgba(0, 229, 255, 0.55);
+    box-shadow: 0 0 12px rgba(0, 229, 255, 0.32), inset 0 0 10px rgba(0, 229, 255, 0.2);
+    overflow: hidden;
+}
+
+.hud-radar::before {
+    content: "";
+    position: absolute;
+    inset: 5px;
+    border-radius: 50%;
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    box-shadow: inset 0 0 0 5px transparent, inset 0 0 0 6px rgba(0, 229, 255, 0.18);
+}
+
+.hud-radar-crosshair {
+    position: absolute;
+    inset: 0;
+    background:
+        linear-gradient(to right, transparent calc(50% - 0.5px), rgba(0, 229, 255, 0.28) 50%, transparent calc(50% + 0.5px)),
+        linear-gradient(to bottom, transparent calc(50% - 0.5px), rgba(0, 229, 255, 0.28) 50%, transparent calc(50% + 0.5px));
+}
+
+.hud-radar-sweep {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: conic-gradient(from 0deg, rgba(56, 246, 255, 0.65) 0deg, rgba(0, 229, 255, 0.18) 55deg, transparent 105deg);
+    animation: hudRadarSpin 3.2s linear infinite;
+}
+
+.hud-radar-blip {
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    top: 26%;
+    left: 64%;
+    background: #ffd54f;
+    box-shadow: 0 0 7px #ffb300;
+    animation: hudRadarBlip 3.2s ease-in-out infinite;
+}
+
+.hud-radar.is-pinging {
+    box-shadow: 0 0 22px rgba(0, 229, 255, 0.85), inset 0 0 14px rgba(125, 249, 255, 0.5);
+}
+
+@keyframes hudRadarSpin {
+    from { transform: rotate(0deg); }
+    to   { transform: rotate(360deg); }
+}
+
+@keyframes hudRadarBlip {
+    0%, 100% { opacity: 0.25; transform: scale(0.8); }
+    45%      { opacity: 1; transform: scale(1.25); }
+}
+
+/* ==========================================================================
+   ЖИВИЙ МІКРОВІДЖЕТ 2: ГОЛОГРАФІЧНИЙ ЕКВАЛАЙЗЕР (.hud-equalizer)
+   ========================================================================== */
+.hud-equalizer {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2.5px;
+    height: 18px;
+    padding: 2px 5px;
+    border-radius: 6px;
+    background: rgba(0, 229, 255, 0.08);
+    border: 1px solid rgba(0, 229, 255, 0.24);
+    flex-shrink: 0;
+}
+
+.hud-equalizer span {
+    display: block;
+    width: 2.5px;
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to top, #00b8d4 0%, #38f6ff 75%, #ecfeff 100%);
+    box-shadow: 0 0 6px rgba(0, 229, 255, 0.65);
+    animation: hudEqIdle 1.8s ease-in-out infinite alternate;
+}
+
+.hud-equalizer span:nth-child(1) { animation-delay: 0.0s; height: 6px; }
+.hud-equalizer span:nth-child(2) { animation-delay: 0.25s; height: 11px; }
+.hud-equalizer span:nth-child(3) { animation-delay: 0.5s; height: 8px; }
+.hud-equalizer span:nth-child(4) { animation-delay: 0.15s; height: 13px; background: linear-gradient(to top, #ff9100 0%, #ffd54f 100%); box-shadow: 0 0 6px rgba(255, 179, 0, 0.72); }
+.hud-equalizer span:nth-child(5) { animation-delay: 0.4s; height: 9px; }
+.hud-equalizer span:nth-child(6) { animation-delay: 0.65s; height: 6px; }
+
+.hud-equalizer.is-playing span {
+    animation-name: hudEqActive;
+    animation-duration: 0.78s;
+}
+
+@keyframes hudEqIdle {
+    0%   { transform: scaleY(0.45); opacity: 0.65; }
+    100% { transform: scaleY(1.05); opacity: 1; }
+}
+
+@keyframes hudEqActive {
+    0%   { transform: scaleY(0.32); opacity: 0.78; }
+    50%  { transform: scaleY(1.32); opacity: 1; }
+    100% { transform: scaleY(0.55); opacity: 0.9; }
+}
+
+/* Світловий скан-промінь при наведенні на картку */
+@keyframes hudScanSheen {
+    0%   { transform: translateX(-140%) skewX(-22deg); opacity: 0; }
+    35%  { opacity: 0.55; }
+    100% { transform: translateX(260%) skewX(-22deg); opacity: 0; }
 }
 
 /* ==========================================================================
@@ -63,7 +574,8 @@
 .sensor-val, .sensor-sub, .floor-metric-val, .floor-metric-lbl, .floor-card-footer,
 .clock-time, .clock-date, .pill-highlight, .tile-status,
 .dialog-text, .station-title, .station-genre, .station-bitrate,
-.modal-stat-val, .modal-time {
+.modal-stat-val, .modal-time, .hub-metric-val, .inv-kv-val, .inv-bat-soc-big,
+.inv-bat-volt-sub, .inv-mini-val, .val-badge, .inverter-bat-text {
     user-select: text !important;
     -webkit-user-select: text !important;
 }
@@ -77,4 +589,26 @@ select:focus-visible,
 [tabindex="0"]:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(0, 229, 255, 0.22);
+}
+
+/* Повна повага до налаштувань зменшення анімації */
+@media (prefers-reduced-motion: reduce) {
+    .hud-nebula,
+    .hud-nebula::after,
+    .hud-grid-plane,
+    .pcb-pulse-cyan,
+    .pcb-pulse-amber,
+    .pcb-node-cyan,
+    .pcb-node-amber,
+    .hud-radar-sweep,
+    .hud-radar-blip,
+    .hud-equalizer span,
+    .hud-ripple {
+        animation: none !important;
+    }
+
+    .hud-ripple {
+        display: none !important;
+    }
 }

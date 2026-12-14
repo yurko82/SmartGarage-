@@ -418,14 +418,19 @@ class BluetoothSensorManager:
                         s["battery"] = battery_found
                     s["online"] = True
                     s["source"] = SOURCE_BLE_DIRECT
-                    s["last_updated"] = time.time()
+                    sample_now = time.time()
+                    s["last_updated"] = sample_now
+                    s["sample_timestamp"] = sample_now
+                    s["is_new_sample"] = True
                     updated = True
                     logger.info(f"Updated BLE sensor {mac}: Temp={s['temperature']}°C, Hum={s.get('humidity')}%, Bat={s.get('battery')}%")
                 elif battery_found is not None:
                     # Battery-only read does NOT update climate freshness and does not make climate sensor online
                     s["battery"] = battery_found
                     s["heartbeat_timestamp"] = time.time()
+                    s["is_new_sample"] = False
                 else:
+                    s["is_new_sample"] = False
                     last = s.get("last_updated")
                     if not last or (time.time() - last > SENSOR_FRESHNESS_THRESHOLD_SECONDS):
                         s["online"] = False
@@ -448,20 +453,6 @@ class BluetoothSensorManager:
                         )
                 except Exception as e:
                     logger.debug(f"Error recording BLE sensor sample to TelemetryDB: {e}")
-            if hasattr(self, "telemetry_db") and self.telemetry_db:
-                try:
-                    f_k = self.sensors.get(mac, {}).get("floor") or "garage"
-                    name_s = self.sensors.get(mac, {}).get("alias") or self.sensors.get(mac, {}).get("name")
-                    self.telemetry_db.record(
-                        floor=f_k,
-                        temperature=temp_found,
-                        humidity=hum_found,
-                        battery=battery_found,
-                        mac=mac,
-                        sensor_name=name_s
-                    )
-                except Exception as edb:
-                    logger.debug(f"TelemetryDB recording error for {mac}: {edb}")
 
     def get_telemetry(self) -> dict[str, Any]:
         """Return thread-safe snapshot of all sensor data, primary values, and floor climate."""

@@ -24,6 +24,7 @@ devices/ytmusic_playlists.json
 output/
 memory/dialog_sessions.json
 memory/openrouter_usage.json
+memory/openrouter_usage.lock
 memory/tts_settings.json
 devices/presence_devices.json
 devices/bluetooth_devices.json
@@ -39,6 +40,8 @@ data/
 esp32/src/secrets.h
 !esp32/src/secrets.h.example
 esp32/include/secrets.h
+esp8266_basement/src/secrets.h
+!esp8266_basement/src/secrets.h.example
 
 # Temporary teamwork run logs (permanent squad lives in .agents/plugins/ and .agents/board/)
 .agents/teamwork/

@@ -296,15 +296,13 @@ class VoiceService:
             mgr = getattr(self.synthesizer, "manager", None)
             if mgr is not None and hasattr(mgr, "speak_locally"):
                 try:
-                    mgr.speak_locally(text)
-                    return True
+                    return bool(mgr.speak_locally(text, wait=True))
                 except Exception as e:
                     logger.warning(f"Помилка озвучення через synthesizer.manager.speak_locally: {e}")
         try:
             from server.tts.manager import tts_manager
 
-            tts_manager.speak_locally(text)
-            return True
+            return bool(tts_manager.speak_locally(text, wait=True))
         except Exception as e:
             logger.warning(f"Не вдалося озвучити відповідь: {e}")
             return False

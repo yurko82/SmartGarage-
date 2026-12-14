@@ -231,7 +231,10 @@ class TestESP32Diagnostics(unittest.TestCase):
             self.assertEqual(data.get("data"), "unavailable")
 
     def test_mqtt_publish_and_dispatch(self):
+        import json
+        import threading
         from unittest.mock import MagicMock
+
         mock_mqtt = MagicMock()
         mock_mqtt.is_connected.return_value = True
         mock_info = MagicMock()
@@ -247,26 +250,51 @@ class TestESP32Diagnostics(unittest.TestCase):
         self.assertTrue(ok)
         mock_mqtt.publish.assert_called_with("smartgarage/test", '{"a": 1}', qos=1, retain=False)
 
-        # Test light_on via MQTT
+        # Simulate device ACK for cmd/relay
+        def _publish_with_ack(topic, body, qos=1, retain=False):
+            if topic == "smartgarage/esp32/cmd/relay":
+                data = json.loads(body)
+                req_id = data["req_id"]
+
+                def _ack():
+                    time.sleep(0.01)
+                    self.controller._handle_mqtt_message(
+                        "smartgarage/esp32/ack",
+                        json.dumps({"v": 1, "req_id": req_id, "status": "ok", "target": data["target"], "action": data["action"]}),
+                    )
+
+                threading.Thread(target=_ack, daemon=True).start()
+            return mock_info
+
+        mock_mqtt.publish.side_effect = _publish_with_ack
+
+        # Test light_on via MQTT with ACK
         res = self.controller.light_on()
         self.assertTrue(res)
         self.assertTrue(self.controller.state["light"])
         self.assertEqual(self.controller.state["transport"], "mqtt")
 
-        # Test light_off via MQTT
+        # Test light_off via MQTT with ACK
         res_off = self.controller.light_off()
         self.assertFalse(res_off)
+        self.assertTrue(self.controller.last_command_ok)
         self.assertFalse(self.controller.state["light"])
 
-        # Test fan_on and fan_off via MQTT
+        # Test fan_on and fan_off via MQTT with ACK
         self.assertTrue(self.controller.fan_on())
         self.assertTrue(self.controller.state["fan"])
         self.assertFalse(self.controller.fan_off())
+        self.assertTrue(self.controller.last_command_ok)
         self.assertFalse(self.controller.state["fan"])
 
         # Test rf_transmit via MQTT
         self.assertTrue(self.controller.rf_transmit(12345, repeats=5))
-        mock_mqtt.publish.assert_any_call("smartgarage/rf/tx", '{"code": 12345, "repeats": 5}', qos=1, retain=False)
+        rf_calls = [c for c in mock_mqtt.publish.call_args_list if c[0][0] == "smartgarage/esp32/cmd/rf_tx"]
+        self.assertEqual(len(rf_calls), 1)
+        rf_payload = json.loads(rf_calls[0][0][1])
+        self.assertEqual(rf_payload["code"], 12345)
+        self.assertEqual(rf_payload["repeats"], 5)
+        self.assertIn("req_id", rf_payload)
 
 
 if __name__ == "__main__":

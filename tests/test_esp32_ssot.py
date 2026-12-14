@@ -324,3 +324,134 @@ def test_projector_ipv6_discovery_uses_configured_mac():
     proj_empty.mac = ""
     with patch("server.devices_config.get_devices_config", return_value={}):
         assert proj_empty.discover_ipv6_projector() is None
+
+
+def test_mqtt_contract_topics_and_fields_match_firmware_and_server():
+    """Contract test: docs/MQTT_CONTRACT.md, esp32/include/config.h and server/devices/esp32.py must agree on topics and fields."""
+    root = Path(__file__).resolve().parent.parent
+    contract_text = (root / "docs" / "MQTT_CONTRACT.md").read_text(encoding="utf-8")
+    config_h_text = (root / "esp32" / "include" / "config.h").read_text(encoding="utf-8")
+    esp32_py_text = (root / "server" / "devices" / "esp32.py").read_text(encoding="utf-8")
+    net_mgr_text = (root / "esp32" / "src" / "modules" / "network_manager.cpp").read_text(encoding="utf-8")
+
+    canonical_topics = [
+        "smartgarage/esp32/status",
+        "smartgarage/esp32/telemetry",
+        "smartgarage/esp32/rf/event",
+        "smartgarage/esp32/cmd/relay",
+        "smartgarage/esp32/cmd/rf_tx",
+        "smartgarage/esp32/ack",
+    ]
+    for topic in canonical_topics:
+        assert topic in contract_text, f"Missing {topic} in docs/MQTT_CONTRACT.md"
+        assert topic in config_h_text, f"Missing {topic} in esp32/include/config.h"
+        short_suffix = topic.replace("smartgarage/", "")
+        assert short_suffix in esp32_py_text, f"Missing {short_suffix} in server/devices/esp32.py"
+
+    for field in ("v", "req_id", "status", "code", "target", "action"):
+        assert f'"{field}"' in contract_text, f"Missing field {field} in docs/MQTT_CONTRACT.md"
+        assert field in net_mgr_text, f"Missing field {field} in network_manager.cpp"
+        assert field in esp32_py_text, f"Missing field {field} in server/devices/esp32.py"
+
+    assert "s_recentAckCache[16]" in net_mgr_text
+    assert "duplicate" in net_mgr_text
+
+
+def test_mqtt_ack_positive_timeout_nack_lwt_and_duplicate():
+    """Verify MQTT desired/pending vs reported/confirmed state across ACK, PUBACK-only timeout, NACK, LWT offline, and duplicate ACK."""
+    ctrl = ESP32Controller(mode="http")
+    try:
+        mock_mqtt = MagicMock()
+        mock_mqtt.is_connected.return_value = True
+        mock_info = MagicMock()
+        mock_info.rc = 0
+        ctrl._mqtt_client = mock_mqtt
+        ctrl._esp32_mqtt_online = True
+        ctrl.state["online"] = True
+        ctrl.state["light"] = False
+
+        # 1. Positive device ACK
+        def publish_with_ok_ack(topic, body, qos=1, retain=False):
+            data = json.loads(body)
+            req_id = data["req_id"]
+
+            def _send_ack():
+                time.sleep(0.02)
+                ctrl._handle_mqtt_message(
+                    "smartgarage/esp32/ack",
+                    json.dumps({"v": 1, "req_id": req_id, "status": "ok", "target": "light", "action": "on", "duplicate": False}),
+                )
+
+            threading.Thread(target=_send_ack, daemon=True).start()
+            return mock_info
+
+        mock_mqtt.publish.side_effect = publish_with_ok_ack
+        assert ctrl.light_on() is True
+        assert ctrl.last_command_ok is True
+        assert ctrl.state["light"] is True
+        assert ctrl.state["ack_status"] == "ok"
+        assert ctrl.pending_commands == {}
+
+        # 2. Duplicate ACK delivery with same req_id must not crash or corrupt reported state
+        ctrl._handle_mqtt_message(
+            "smartgarage/esp32/ack",
+            json.dumps({"v": 1, "req_id": "req-dup-1", "status": "ok", "target": "light", "action": "on", "duplicate": True}),
+        )
+        assert ctrl.state["light"] is True
+
+        # 3. PUBACK only (broker accepts publish, no device ACK -> timeout) MUST NOT mutate reported state
+        mock_mqtt.publish.side_effect = lambda topic, body, qos=1, retain=False: mock_info
+        ok_timeout = ctrl._send_mqtt_command_with_ack(
+            "smartgarage/esp32/cmd/relay",
+            {"v": 1, "target": "light", "action": "off"},
+            target="light",
+            desired_value=False,
+            timeout=0.08,
+        )
+        assert ok_timeout is False
+        assert ctrl.last_command_ok is False
+        assert ctrl.state["light"] is True  # reported unchanged!
+        assert ctrl.desired_state["light"] is False
+        assert ctrl.state["ack_status"] == "timeout"
+        assert ctrl.pending_commands == {}
+
+        # 4. NACK (status="error") MUST NOT mutate reported state
+        def publish_with_nack(topic, body, qos=1, retain=False):
+            data = json.loads(body)
+            req_id = data["req_id"]
+
+            def _send_nack():
+                time.sleep(0.02)
+                ctrl._handle_mqtt_message(
+                    "smartgarage/esp32/ack",
+                    json.dumps({"v": 1, "req_id": req_id, "status": "error", "target": "light", "action": "off"}),
+                )
+
+            threading.Thread(target=_send_nack, daemon=True).start()
+            return mock_info
+
+        mock_mqtt.publish.side_effect = publish_with_nack
+        ok_nack = ctrl._send_mqtt_command_with_ack(
+            "smartgarage/esp32/cmd/relay",
+            {"v": 1, "target": "light", "action": "off"},
+            target="light",
+            desired_value=False,
+            timeout=0.5,
+        )
+        assert ok_nack is False
+        assert ctrl.last_command_ok is False
+        assert ctrl.state["light"] is True  # reported still unchanged!
+        assert ctrl.state["ack_status"] == "error"
+
+        # 5. Offline LWT disables MQTT command path without mutating reported state
+        ctrl._handle_mqtt_message("smartgarage/esp32/status", "offline")
+        assert ctrl._esp32_mqtt_online is False
+        assert ctrl.state["online"] is False
+        assert ctrl._can_use_mqtt() is False
+        with patch.object(ctrl, "_send_request", return_value=None):
+            assert ctrl.light_off() is False
+            assert ctrl.last_command_ok is False
+            assert ctrl.state["light"] is True
+    finally:
+        ctrl.close()
+

@@ -69,10 +69,11 @@ class TelemetryDB:
     def record(self, floor: str, temperature: float | None, humidity: float | None = None,
                battery: float | None = None, mac: str | None = None,
                sensor_name: str | None = None, timestamp: float | None = None,
-               force: bool = False) -> bool:
+               force: bool = False, sample_timestamp: float | None = None) -> bool:
         """Record a climate measurement into SQLite.
 
-        Rate-limited to avoid database bloat if values don't change and less than 60s elapsed.
+        Rejects future timestamps (> now + 60s), prevents duplicate or out-of-order
+        inserts for the same floor, and rate-limits unchanged values.
         """
         if temperature is None and humidity is None:
             return False
@@ -86,7 +87,18 @@ class TelemetryDB:
             except (ValueError, TypeError):
                 pass
 
-        now = timestamp if timestamp is not None else time.time()
+        current_time = time.time()
+        if sample_timestamp is not None:
+            now = float(sample_timestamp)
+        elif timestamp is not None:
+            now = float(timestamp)
+        else:
+            now = current_time
+
+        # Reject future timestamps (> 60s ahead of wall clock)
+        if now > current_time + 60.0:
+            return False
+
         floor_key = str(floor or "garage").lower().strip()
 
         # Friendly floor name mapping if not provided
@@ -102,8 +114,53 @@ class TelemetryDB:
 
         with self._lock:
             last = self._last_record_per_floor.get(floor_key)
+            if last is None:
+                # Hydrate last known record from SQLite to prevent duplicates across restarts
+                conn_check = self._get_connection()
+                try:
+                    cur_check = conn_check.cursor()
+                    cur_check.execute(
+                        """
+                        SELECT timestamp, temperature, humidity, battery
+                        FROM climate_history
+                        WHERE floor = ?
+                        ORDER BY timestamp DESC
+                        LIMIT 1;
+                        """,
+                        (floor_key,),
+                    )
+                    row = cur_check.fetchone()
+                    if row is not None:
+                        last = {
+                            "timestamp": float(row["timestamp"]),
+                            "temperature": row["temperature"],
+                            "humidity": row["humidity"],
+                            "battery": row["battery"],
+                        }
+                        self._last_record_per_floor[floor_key] = last
+                finally:
+                    conn_check.close()
+
             if not force and last:
-                time_diff = now - last["timestamp"]
+                last_ts = float(last["timestamp"])
+                same_temp = (temperature == last.get("temperature")) or (
+                    temperature is not None
+                    and last.get("temperature") is not None
+                    and abs(float(temperature) - float(last["temperature"])) < 1e-6
+                )
+                same_hum = (humidity == last.get("humidity")) or (
+                    humidity is not None
+                    and last.get("humidity") is not None
+                    and abs(float(humidity) - float(last["humidity"])) < 1e-6
+                )
+
+                # Reject out-of-order or identical-timestamp samples
+                if last_ts >= now:
+                    return False
+                if abs(last_ts - now) < 1.0 and same_temp and same_hum:
+                    return False
+
+                time_diff = now - last_ts
                 temp_diff = abs((temperature or 0) - (last.get("temperature") or 0)) if temperature is not None else 0
                 hum_diff = abs((humidity or 0) - (last.get("humidity") or 0)) if humidity is not None else 0
 

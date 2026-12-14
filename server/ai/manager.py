@@ -74,16 +74,18 @@ class ConversationBuffer:
         self,
         session_id: str,
         user_content: str,
-        assistant_tool_call_msg: dict[str, Any],
+        assistant_tool_call_msg: dict[str, Any] | None,
         tool_responses: list[dict[str, Any]],
-        final_assistant_content: str
+        final_assistant_content: str,
+        tool_rounds: list[dict[str, Any]] | None = None,
     ):
         sc = self.session_manager.get_or_create_session(session_id)
         sc.add_tool_turn(
             user_content=user_content,
             assistant_tool_call_msg=assistant_tool_call_msg,
             tool_responses=tool_responses,
-            final_assistant_content=final_assistant_content
+            final_assistant_content=final_assistant_content,
+            tool_rounds=tool_rounds,
         )
         self.session_manager.save_to_disk()
 
@@ -397,8 +399,8 @@ class AIManager:
 
             MAX_TOOL_ROUNDS = 3
             tools_param = self.tools if (self.tool_dispatcher and self.tools) else None
-            first_assistant_tc_msg = None
-            all_tool_responses = []
+            tool_rounds: list[dict[str, Any]] = []
+            all_tool_responses: list[dict[str, Any]] = []
             final_answer = None
 
             for round_idx in range(MAX_TOOL_ROUNDS):
@@ -430,18 +432,11 @@ class AIManager:
                     assistant_tc_msg = {
                         "role": "assistant",
                         "content": msg.get("content") or None,
-                        "tool_calls": tool_calls
+                        "tool_calls": list(tool_calls),
                     }
-                    if first_assistant_tc_msg is None:
-                        first_assistant_tc_msg = {
-                            "role": "assistant",
-                            "content": msg.get("content") or None,
-                            "tool_calls": list(tool_calls),
-                        }
-                    else:
-                        first_assistant_tc_msg["tool_calls"].extend(tool_calls)
                     messages.append(assistant_tc_msg)
 
+                    round_tool_responses: list[dict[str, Any]] = []
                     for tc in tool_calls:
                         fn = tc.get("function", {})
                         fn_name = fn.get("name")
@@ -466,8 +461,14 @@ class AIManager:
                             "content": json.dumps(result, ensure_ascii=False)
                         }
                         messages.append(t_msg)
+                        round_tool_responses.append(t_msg)
                         all_tool_responses.append(t_msg)
-                    # Next round for natural language synthesis
+
+                    tool_rounds.append({
+                        "assistant_message": assistant_tc_msg,
+                        "tool_responses": round_tool_responses,
+                    })
+                    # Next round for natural language synthesis or dependent tool call
                     continue
                 else:
                     raw_content = msg.get("content")
@@ -476,7 +477,7 @@ class AIManager:
                         final_answer = content
                     break
 
-            if first_assistant_tc_msg and all_tool_responses:
+            if tool_rounds and all_tool_responses:
                 has_error = False
                 summaries = []
                 for tr in all_tool_responses:
@@ -498,9 +499,10 @@ class AIManager:
                 self.conversation_buffer.add_tool_turn(
                     session_id=session_id,
                     user_content=prompt,
-                    assistant_tool_call_msg=first_assistant_tc_msg,
+                    assistant_tool_call_msg=tool_rounds[0]["assistant_message"],
                     tool_responses=all_tool_responses,
-                    final_assistant_content=final_answer
+                    final_assistant_content=final_answer,
+                    tool_rounds=tool_rounds,
                 )
                 return final_answer
 

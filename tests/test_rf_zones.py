@@ -25,33 +25,65 @@ class TestRfManager(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def test_default_mappings_and_relays_initialization(self):
-        """Initial creation should populate default schema (mappings and relays) and persist to disk."""
+        """Initial creation should populate learned RX buttons, pending floor2_light, and distinct TX relays."""
         self.assertTrue(self.config_path.exists())
         mappings = self.manager.get_mappings()
-        self.assertIn("15835393", mappings)
-        self.assertIn("15835394", mappings)
-        self.assertEqual(mappings["15835393"]["zone"], "basement_light")
-        self.assertEqual(mappings["15835393"]["action"], "off")
+        self.assertIn("8100072", mappings)
+        self.assertIn("8100068", mappings)
+        self.assertEqual(mappings["8100072"]["zone"], "basement_light")
+        self.assertEqual(mappings["8100072"]["action"], "off")
+        self.assertEqual(mappings["8100068"]["zone"], "basement_fan")
+        self.assertEqual(mappings["8100068"]["action"], "off")
+
+        pending = self.manager.get_pending_mappings()
+        self.assertIn("floor2_light", pending)
+        self.assertIsNone(pending["floor2_light"]["code"])
+        self.assertFalse(pending["floor2_light"]["enabled"])
+        self.assertEqual(pending["floor2_light"]["status"], "needs_physical_learning")
+
+        zones_status = self.manager.get_zones_status()
+        self.assertEqual(zones_status["floor2_light"]["status"], "needs_physical_learning")
 
         relays = self.manager.get_relays()
         self.assertIn("relay_basement_light", relays)
         self.assertIn("relay_basement_fan", relays)
         self.assertIn("relay_floor2_kitchen", relays)
         self.assertIn("relay_floor2_living_room", relays)
+        self.assertEqual(relays["relay_basement_light"]["code_on"], 15835393)
+        self.assertEqual(relays["relay_basement_light"]["code_off"], 15835394)
         self.assertEqual(relays["relay_basement_fan"]["zone"], "basement_fan")
         self.assertEqual(relays["relay_floor2_kitchen"]["zone"], "floor2_kitchen")
         self.assertEqual(relays["relay_floor2_living_room"]["zone"], "floor2_living_room")
 
-    def test_strict_off_action_enforcement(self):
-        """RF mappings must strictly enforce action='off' even if caller asks for 'on' or 'toggle'."""
-        self.manager.set_mapping(code=99999, zone="basement_light", name="Test Btn", action="on")
+    def test_explicit_action_validation_and_policy(self):
+        """set_mapping must validate action explicitly: 'toggle' always raises, 'on' requires allow_rf_turn_on=True."""
+        with self.assertRaises(ValueError):
+            self.manager.set_mapping(code=99999, zone="basement_light", name="Test Btn", action="on")
+
+        with self.assertRaises(ValueError):
+            self.manager.set_mapping(code=88888, zone="floor2_light", name="Test Btn 2", action="toggle")
+
+        with self.assertRaises(ValueError):
+            self.manager.set_mapping(code=77777, zone="floor2_light", name="Bad Action", action="pulse")
+
+        # When allow_rf_turn_on is enabled, 'on' is allowed and activates pending zone
+        self.manager.allow_rf_turn_on = True
+        self.manager.set_mapping(code=99999, zone="floor2_light", name="Floor2 On", action="on")
         mapping = self.manager.get_mappings().get("99999")
         self.assertIsNotNone(mapping)
-        self.assertEqual(mapping["action"], "off")
+        self.assertEqual(mapping["action"], "on")
+        self.assertNotIn("floor2_light", self.manager.get_pending_mappings())
 
-        self.manager.set_mapping(code=88888, zone="floor2_light", name="Test Btn 2", action="toggle")
-        mapping2 = self.manager.get_mappings().get("88888")
-        self.assertEqual(mapping2["action"], "off")
+        action_cb = MagicMock(return_value=True)
+        res = self.manager.process_rf_event({"code": 99999, "bits": 24}, callback_zone_action=action_cb)
+        self.assertEqual(res["status"], "executed")
+        action_cb.assert_called_once_with("floor2_light", "on")
+
+        # If allow_rf_turn_on is turned back off, process_rf_event must reject 'on'
+        self.manager.allow_rf_turn_on = False
+        res_rej = self.manager.process_rf_event({"code": 99999, "bits": 24}, callback_zone_action=action_cb)
+        self.assertEqual(res_rej["status"], "rejected")
+        self.assertFalse(res_rej["action_taken"])
 
     def test_invalid_zone_rejection(self):
         """Invalid zones must raise ValueError."""
@@ -114,7 +146,7 @@ class TestRfManager(unittest.TestCase):
         must trigger the action callback exactly ONCE.
         """
         callback = MagicMock(return_value=True)
-        event = {"code": 15835393, "hex": "0xF1A101", "bits": 24, "protocol": 1, "delay": 320}
+        event = {"code": 8100072, "hex": "0x7B98E8", "bits": 24, "protocol": 1, "delay": 355}
 
         # 1. First packet of the burst
         res1 = self.manager.process_rf_event(event, callback_zone_off=callback)
@@ -133,25 +165,28 @@ class TestRfManager(unittest.TestCase):
         callback.assert_called_once_with("basement_light")
 
     def test_distinct_button_triggers_independent_zone(self):
-        """Pressing Button B immediately after Button A must execute Floor 2 off."""
+        """Pressing Button B immediately after Button A must execute basement_fan off."""
         callback = MagicMock(return_value=True)
-        event_a = {"code": 15835393, "hex": "0xF1A101", "bits": 24}
-        event_b = {"code": 15835394, "hex": "0xF1A102", "bits": 24}
+        event_a = {"code": 8100072, "hex": "0x7B98E8", "bits": 24}
+        event_b = {"code": 8100068, "hex": "0x7B98E4", "bits": 24}
 
         self.manager.process_rf_event(event_a, callback_zone_off=callback)
         callback.assert_called_with("basement_light")
 
         self.manager.process_rf_event(event_b, callback_zone_off=callback)
-        callback.assert_called_with("floor2_light")
+        callback.assert_called_with("basement_fan")
         self.assertEqual(callback.call_count, 2)
 
     def test_unmapped_code_does_not_trigger_action(self):
-        """Unmapped RF signals must be ignored without altering light state."""
+        """Unmapped RF signals must be ignored without altering light state or auto-creating mappings."""
         callback = MagicMock(return_value=True)
+        initial_count = len(self.manager.get_mappings())
         unmapped_event = {"code": 7777777, "hex": "0x76ADF1"}
         res = self.manager.process_rf_event(unmapped_event, callback_zone_off=callback)
         self.assertEqual(res["status"], "unmapped")
         self.assertFalse(res["action_taken"])
+        self.assertEqual(len(self.manager.get_mappings()), initial_count)
+        self.assertNotIn("7777777", self.manager.get_mappings())
         callback.assert_not_called()
 
     def test_learning_mode_suppresses_execution(self):
@@ -160,7 +195,7 @@ class TestRfManager(unittest.TestCase):
         self.manager.start_learning(duration_sec=10)
         self.assertTrue(self.manager.is_learning())
 
-        event = {"code": 15835393, "hex": "0xF1A101", "bits": 24, "protocol": 1, "delay": 320}
+        event = {"code": 8100072, "hex": "0x7B98E8", "bits": 24, "protocol": 1, "delay": 355}
         res = self.manager.process_rf_event(event, callback_zone_off=callback)
 
         self.assertEqual(res["status"], "learning")
@@ -170,7 +205,7 @@ class TestRfManager(unittest.TestCase):
         status = self.manager.get_learning_status()
         self.assertTrue(status["learning_active"])
         self.assertEqual(status["captured_count"], 1)
-        self.assertEqual(status["recent_events"][0]["code"], 15835393)
+        self.assertEqual(status["recent_events"][0]["code"], 8100072)
 
         self.manager.stop_learning()
         self.assertFalse(self.manager.is_learning())
@@ -454,16 +489,28 @@ class TestRfRawDecoding(unittest.TestCase):
         self.assertEqual(self.controller.state["last_rf_sniffed"]["code"], 0xFFFFFF)
         self.assertEqual(self.controller.state["last_rf_sniffed"]["mode"], "raw_python")
 
-    def test_decode_raw_rf_timings_fingerprint_fallback(self):
-        """Verify that unknown/proprietary RF pulse trains get a non-zero deterministic fingerprint code."""
-        # Timings from real captured remote (140-150us base pulses)
-        timings = [5881372, 351, 357, 843, 200, 145, 144, 149, 142, 143, 184, 445, 145, 150, 147, 143, 141, 149, 268, 164, 313, 397, 460, 140, 143]
-        decoded = self.controller._decode_raw_rf_timings(timings, sync_us=5881372)
-        self.assertIsNotNone(decoded)
-        self.assertGreater(decoded["code"], 0)
-        self.assertTrue(decoded["hex"].startswith("0x"))
-        self.assertNotEqual(decoded["hex"], "0x00")
-        self.assertIn(decoded.get("mode"), ("raw_pwm", "raw_manchester", "raw_fingerprint"))
+    def test_decode_raw_rf_timings_rejects_truncated_frame(self):
+        """Truncated frames (e.g. 17 or 22 bits) must return None."""
+        for bit_count in (17, 22):
+            timings = [10000]
+            for i in range(bit_count):
+                timings.extend([1050, 350] if i % 2 == 0 else [350, 1050])
+            self.assertIsNone(self.controller._decode_raw_rf_timings(timings, sync_us=10000))
+
+    def test_decode_raw_rf_timings_rejects_noise_inside_frame_and_fingerprint(self):
+        """Frames with broken pair inside, trailing noise, or unknown noisy bursts must return None (no raw_fingerprint)."""
+        # 1. Broken pair in the middle of 24-bit frame (equal 500, 500 pair breaks 1.3 ratio)
+        timings_broken = [10000]
+        for i in range(24):
+            if i == 10:
+                timings_broken.extend([500, 500])
+            else:
+                timings_broken.extend([1050, 350])
+        self.assertIsNone(self.controller._decode_raw_rf_timings(timings_broken, sync_us=10000))
+
+        # 2. Noisy pulse train that previously triggered raw_fingerprint (protocol 99)
+        timings_noise = [5881372, 351, 357, 843, 200, 145, 144, 149, 142, 143, 184, 445, 145, 150, 147, 143, 141, 149, 268, 164, 313, 397, 460, 140, 143]
+        self.assertIsNone(self.controller._decode_raw_rf_timings(timings_noise, sync_us=5881372))
 
     def test_controller_clear_rf_activity(self):
         """Verify that clear_rf_activity clears sniffed state, logs and buffers."""

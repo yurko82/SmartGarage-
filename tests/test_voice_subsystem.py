@@ -284,3 +284,55 @@ class TestVoiceService:
         mock_capture.set_muted.assert_any_call(False)
         mock_capture.close.assert_called()
         mock_detector.reset.assert_called_once()
+
+    def test_speak_reply_keeps_mic_muted_until_playback_finishes_exact_order(self):
+        """Мікрофон залишається в mute до реального завершення відтворення аудіо."""
+        events = []
+
+        class FakeAudio:
+            def close(self):
+                events.append("stream_close")
+
+            def set_muted(self, muted: bool):
+                events.append("mute_on" if muted else "mute_off")
+
+        class FakeSynthesizer:
+            def speak(self, text: str) -> bool:
+                events.append("playback_start")
+                events.append("playback_finish")
+                return True
+
+        service = VoiceService(audio_capture=FakeAudio(), synthesizer=FakeSynthesizer())
+        res = asyncio.run(service._speak_reply("Світло увімкнено"))
+
+        assert res is True
+        assert events == ["stream_close", "mute_on", "playback_start", "playback_finish", "mute_off"]
+
+    def test_speak_reply_unmutes_on_playback_error_and_uses_wait_true(self):
+        """При помилці відтворення _speak_reply все одно знімає mute і повертає False, а fallback викликає wait=True."""
+        events = []
+
+        class FakeAudio:
+            def close(self):
+                events.append("stream_close")
+
+            def set_muted(self, muted: bool):
+                events.append("mute_on" if muted else "mute_off")
+
+        fake_mgr = MagicMock()
+
+        def fake_speak_locally(text, wait=False):
+            events.append(f"speak_locally_wait_{wait}")
+            raise RuntimeError("Audio device busy")
+
+        fake_mgr.speak_locally.side_effect = fake_speak_locally
+
+        class FakeSynthWithMgr:
+            manager = fake_mgr
+
+        service = VoiceService(audio_capture=FakeAudio(), synthesizer=FakeSynthWithMgr())
+        with patch("server.tts.manager.tts_manager.speak_locally", return_value=False):
+            res = asyncio.run(service._speak_reply("Тест помилки"))
+
+        assert res is False
+        assert events == ["stream_close", "mute_on", "speak_locally_wait_True", "mute_off"]

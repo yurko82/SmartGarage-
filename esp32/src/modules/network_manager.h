@@ -18,6 +18,7 @@ public:
     void publishMqttTelemetry();
     void publishRfRx(unsigned long code, unsigned int bits, unsigned int proto, unsigned int delay);
     void publishRelayState(const char* zone, bool state);
+    void publishAck(const char* reqId, const char* status, const char* action, const char* target, const char* details, bool duplicate = false);
     bool isMqttConnected();
 
 private:

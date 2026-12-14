@@ -321,6 +321,11 @@
             return await request('/api/garage/state');
         },
 
+        async getInverter(refresh = false) {
+            const url = refresh ? '/api/inverter?refresh=1' : '/api/inverter';
+            return await request(url);
+        },
+
         async getHistory(limit = 100, floor = '', hours = 24) {
             const params = new URLSearchParams({
                 limit: String(limit),
@@ -398,6 +403,7 @@
         getCsrfToken: getCsrfToken,
         setCsrfToken: setCsrfToken,
         getSquadState: getSquadState,
+        getInverter: telemetry.getInverter,
         auth: auth,
         devices: devices,
         speaker: speaker,

@@ -11,11 +11,13 @@ from server.config import config
 from server.devices.bluetooth_sensor import BluetoothSensorManager
 from server.devices.bluetooth_speaker import BluetoothSpeakerController
 from server.devices.esp32 import ESP32Controller
+from server.devices.inverter import InverterClient
 from server.devices.presence import PresenceManager
 from server.devices.projector import ProjectorController
 from server.logger.logger import Logger
 from server.memory.memory import Memory
 from server.router.router import CommandRouter
+from server.sensors.freshness import SENSOR_FRESHNESS_THRESHOLD_SECONDS
 from server.services.telegram_bot import TelegramBot
 from server.services.voice_queue import VoiceCommandQueue, voice_command_queue
 from server.storage.telemetry_db import TelemetryDB
@@ -35,6 +37,20 @@ class SmartGarage:
         self.speaker = BluetoothSpeakerController(logger=self.logger)
         self.presence = PresenceManager(logger=self.logger, presence_config=config.get("presence", {}))
         self.bt_sensors = BluetoothSensorManager(telemetry_db=self.telemetry_db)
+        self.inverter: InverterClient | None = None
+        try:
+            self.inverter = InverterClient()
+        except Exception as e:
+            self.logger.error(f"InverterClient initialization failed: {e}")
+
+        self._inverter_alert_lock = threading.Lock()
+        self._inverter_stop_event = threading.Event()
+        self._inverter_monitor_thread: threading.Thread | None = None
+        self._last_grid_available: bool | None = None
+        self._low_battery_alert_active: bool = False
+        self._last_grid_alert_ts: float = 0.0
+        self._last_low_bat_alert_ts: float = 0.0
+
         self.telegram = TelegramBot(self)
 
         from server.services.device_service import DeviceService
@@ -171,38 +187,77 @@ class SmartGarage:
             self.presence.start()
             self.telegram.start()
             self._start_voice_worker()
+            if self.inverter is not None and getattr(self.inverter, "enabled", False):
+                try:
+                    self.inverter.start_polling()
+                    self._start_inverter_monitor()
+                except Exception as e:
+                    self.logger.error(f"Failed to start inverter polling: {e}")
 
         self.automation = AutomationEngine(self.esp32, self.projector, self.memory, self.logger)
 
         def _on_esp32_telemetry(data):
             if hasattr(self, "automation") and self.automation:
                 self.automation.evaluate_telemetry(data)
+            now = time.time()
             if "floors" in data and hasattr(self, "bt_sensors") and self.bt_sensors:
                 with self.bt_sensors._lock:
                     for fk, fval in data["floors"].items():
+                        if not isinstance(fval, dict):
+                            continue
                         mac = fval.get("mac")
                         if mac and mac in self.bt_sensors.sensors:
                             s = self.bt_sensors.sensors[mac]
-                            if fval.get("temperature") is not None:
-                                s["temperature"] = fval["temperature"]
-                            if fval.get("humidity") is not None:
-                                s["humidity"] = fval["humidity"]
-                            if fval.get("battery") is not None:
-                                s["battery"] = fval["battery"]
-                            s["online"] = fval.get("online", True)
-                            s["last_updated"] = time.time()
+                            is_online = fval.get("online", True) is not False
+                            s["online"] = is_online
+                            if is_online:
+                                if fval.get("temperature") is not None:
+                                    s["temperature"] = fval["temperature"]
+                                if fval.get("humidity") is not None:
+                                    s["humidity"] = fval["humidity"]
+                                if fval.get("battery") is not None:
+                                    s["battery"] = fval["battery"]
+                                raw_ts = fval.get("sample_timestamp")
+                                if raw_ts is None:
+                                    raw_ts = fval.get("last_updated")
+                                if raw_ts is not None:
+                                    try:
+                                        parsed_ts = float(raw_ts)
+                                        if parsed_ts <= now + 60.0:
+                                            s["last_updated"] = parsed_ts
+                                    except (TypeError, ValueError):
+                                        s["last_updated"] = now
+                                else:
+                                    s["last_updated"] = now
                 self.bt_sensors._save_cache()
             if hasattr(self, "telemetry_db") and self.telemetry_db and "floors" in data:
                 for fk, fval in data["floors"].items():
-                    if isinstance(fval, dict) and fval.get("temperature") is not None:
-                        self.telemetry_db.record(
-                            floor=fk,
-                            temperature=fval["temperature"],
-                            humidity=fval.get("humidity"),
-                            battery=fval.get("battery"),
-                            mac=fval.get("mac"),
-                            sensor_name=fval.get("name")
-                        )
+                    if not isinstance(fval, dict):
+                        continue
+                    if fval.get("online") is not True:
+                        continue
+                    if fval.get("is_new_sample", True) is False:
+                        continue
+                    if fval.get("temperature") is None:
+                        continue
+                    raw_ts = fval.get("sample_timestamp")
+                    if raw_ts is None:
+                        raw_ts = fval.get("last_updated")
+                    try:
+                        sample_ts = float(raw_ts) if raw_ts is not None else now
+                    except (TypeError, ValueError):
+                        continue
+                    if sample_ts > now + 60.0 or (now - sample_ts) > SENSOR_FRESHNESS_THRESHOLD_SECONDS:
+                        continue
+                    self.telemetry_db.record(
+                        floor=fk,
+                        temperature=fval["temperature"],
+                        humidity=fval.get("humidity"),
+                        battery=fval.get("battery"),
+                        mac=fval.get("mac"),
+                        sensor_name=fval.get("name"),
+                        sample_timestamp=sample_ts,
+                    )
 
         self.esp32.on_telemetry_callback = _on_esp32_telemetry
 
@@ -240,15 +295,24 @@ class SmartGarage:
                                 floors[fk]["humidity"] = fval.get("humidity", floors[fk].get("humidity"))
                                 floors[fk]["battery"] = fval.get("battery", floors[fk].get("battery"))
                                 floors[fk]["online"] = True
+                            floors[fk]["current_temperature"] = fval["temperature"]
+                            floors[fk]["last_known_temperature"] = fval["temperature"]
+                            if floors[fk].get("humidity") is not None:
+                                floors[fk]["current_humidity"] = floors[fk]["humidity"]
+                                floors[fk]["last_known_humidity"] = floors[fk]["humidity"]
                             floors[fk]["installed"] = True
                             floors[fk]["mac"] = fval.get("mac")
                             floors[fk]["last_updated"] = fval.get("last_updated") or time.time()
                             floors[fk]["source"] = "esp32"
                         elif fk in floors and fval.get("temperature") is not None:
-                            # Зберігаємо останні дійсні виміри температури навіть якщо миттєвий прапорець не активний
+                            # Зберігаємо останні дійсні виміри температури як last_known, але не як current
                             if floors[fk].get("temperature") is None:
+                                floors[fk]["last_known_temperature"] = fval["temperature"]
+                                floors[fk]["last_known_humidity"] = fval.get("humidity", floors[fk].get("humidity"))
                                 floors[fk]["temperature"] = fval["temperature"]
                                 floors[fk]["humidity"] = fval.get("humidity", floors[fk].get("humidity"))
+                                floors[fk]["current_temperature"] = None
+                                floors[fk]["online"] = False
 
         # Fallback to SQLite TelemetryDB for any floor missing live temperature (e.g. floor1 when ESP32 is unplugged)
         if hasattr(self, "telemetry_db") and self.telemetry_db:
@@ -262,8 +326,14 @@ class SmartGarage:
                     if cur_temp is None:
                         cur["last_known_temperature"] = db_rec.get("temperature")
                         cur["last_known_humidity"] = db_rec.get("humidity")
+                        cur["current_temperature"] = None
+                        cur["current_humidity"] = None
                         cur["temperature"] = db_rec.get("temperature")
                         cur["humidity"] = db_rec.get("humidity")
+                        cur["online"] = False
+                        cur["status"] = "stale"
+                        cur["is_stale"] = True
+                        cur["source"] = cur.get("source") or "sqlite_history"
                         cur["mac"] = cur.get("mac") or db_rec.get("mac") or ("ESP32-AHT10" if fk == "floor1" else None)
                         cur["installed"] = True
                         cur["last_updated"] = db_rec.get("timestamp")
@@ -289,6 +359,11 @@ class SmartGarage:
                 light = "увімкнено" if st.get("light") else "вимкнено"
                 fan = "увімкнено" if st.get("fan") else "вимкнено"
                 lines.append(f"- Обладнання ESP32-S3: {esp_status} | Світло: {light} | Вентиляція: {fan}")
+            if st.get("basement_light") is not None:
+                b_light = "увімкнено" if st.get("basement_light") else "вимкнено"
+                b_raw = st.get("basement_light_raw")
+                raw_info = f" (АЦП={b_raw})" if b_raw is not None else ""
+                lines.append(f"- Світло в підвалі (фоторезистор): {b_light}{raw_info}")
 
         # 2. Climate across floors
         floors = self.get_floors_telemetry()
@@ -297,11 +372,24 @@ class SmartGarage:
         f1 = floors.get("floor1", {})
 
         def _fmt_desc(f_data, default_text="немає даних"):
-            temp = f_data.get("temperature") if f_data.get("temperature") is not None else f_data.get("last_known_temperature")
-            hum = f_data.get("humidity") if f_data.get("humidity") is not None else f_data.get("last_known_humidity")
+            cur_temp = f_data.get("current_temperature")
+            last_temp = f_data.get("last_known_temperature")
+            temp = cur_temp if cur_temp is not None else (
+                f_data.get("temperature") if f_data.get("temperature") is not None else last_temp
+            )
+            hum = f_data.get("current_humidity")
+            if hum is None:
+                hum = f_data.get("humidity") if f_data.get("humidity") is not None else f_data.get("last_known_humidity")
             if temp is not None:
                 hum_str = f", вологість {hum}%" if hum is not None else ""
-                return f"{temp}°C{hum_str}"
+                is_stale_or_offline = (
+                    f_data.get("online") is False
+                    or f_data.get("status") in ("stale", "offline")
+                    or f_data.get("is_stale") is True
+                    or (cur_temp is None and last_temp is not None)
+                )
+                suffix = " (застарілі дані / офлайн)" if is_stale_or_offline else ""
+                return f"{temp}°C{hum_str}{suffix}"
             if not f_data.get("mac") or not f_data.get("installed", True):
                 return "очікує встановлення фізичного датчика"
             return default_text
@@ -359,7 +447,167 @@ class SmartGarage:
             except Exception as e:
                 lines.append(f"- Мультимедіа/Аудіо: помилка отримання статусу ({e})")
 
+        # 5. Inverter (Hybrid Solar / Backup)
+        if getattr(self, "inverter", None) is not None:
+            inv = self.get_inverter_status(refresh=False)
+            if inv.get("enabled"):
+                if inv.get("online"):
+                    grid_desc = f"є ({inv.get('grid_voltage')} В)" if inv.get("grid_available") else "відсутня"
+                    pv_w = (inv.get("pv1_power") or 0) + (inv.get("pv2_power") or 0)
+                    load_w = inv.get("eps_power") or 0
+                    temp_c = inv.get("temp_inner")
+                    temp_str = f", T={temp_c}°C" if temp_c is not None else ""
+                    lines.append(
+                        f"- Інвертор: онлайн ({inv.get('status_text', 'ОК')}) | "
+                        f"АКБ: {inv.get('battery_soc')}% ({inv.get('battery_voltage')} В) | "
+                        f"220В: {grid_desc} | Сонце: {pv_w} Вт | Навантаження: {load_w} Вт{temp_str}"
+                    )
+                else:
+                    lines.append("- Інвертор: офлайн (немає зв'язку)")
+
         return "\n".join(lines)
+
+    def get_inverter_status(self, refresh: bool = False) -> dict:
+        """Повертає актуальний словник стану гібридного інвертора (безпечно при офлайні/помилках)."""
+        if getattr(self, "inverter", None) is None:
+            return {
+                "enabled": False,
+                "online": False,
+                "error": "Модуль інвертора не ініціалізовано",
+                "grid_available": False,
+                "low_battery": False,
+                "low_battery_pct": 20,
+                "status": None,
+                "status_text": "Неініціалізовано",
+                "pv1_voltage": None,
+                "pv2_voltage": None,
+                "battery_voltage": None,
+                "battery_soc": None,
+                "pv1_power": None,
+                "pv2_power": None,
+                "charge_power": None,
+                "discharge_power": None,
+                "grid_voltage": None,
+                "grid_freq": None,
+                "inv_power": None,
+                "rec_power": None,
+                "eps_voltage": None,
+                "eps_freq": None,
+                "eps_power": None,
+                "grid_to_user_power": None,
+                "user_to_grid_power": None,
+                "temp_inner": None,
+                "temp_rad1": None,
+                "temp_rad2": None,
+                "dongle_sn": None,
+                "inverter_sn": None,
+                "last_updated": None,
+                "last_updated_iso": None,
+            }
+        try:
+            data = self.inverter.get_status(refresh=refresh)
+            if isinstance(data, dict) and data.get("online"):
+                self.evaluate_inverter_alerts(data)
+            return data
+        except Exception as e:
+            self.logger.error(f"Error getting inverter status: {e}")
+            return {
+                "enabled": bool(getattr(self.inverter, "enabled", False)),
+                "online": False,
+                "error": str(e),
+                "grid_available": False,
+                "low_battery": False,
+                "low_battery_pct": int(getattr(self.inverter, "low_battery_pct", 20) or 20),
+                "status": None,
+                "status_text": "Помилка",
+                "last_updated": None,
+                "last_updated_iso": None,
+            }
+
+    def evaluate_inverter_alerts(self, data: dict) -> list[str]:
+        """Оцінює телеметрію інвертора та надсилає Telegram-сповіщення з антиспамом і гістерезисом."""
+        if not isinstance(data, dict) or not data.get("enabled") or not data.get("online"):
+            return []
+
+        sent_alerts: list[str] = []
+        now = time.time()
+        grid_avail = bool(data.get("grid_available", False))
+        soc = data.get("battery_soc")
+        v_bat = data.get("battery_voltage")
+        threshold = int(data.get("low_battery_pct") or 20)
+
+        with self._inverter_alert_lock:
+            # 1. Сповіщення про зміну стану мережі 220В
+            if self._last_grid_available is None:
+                self._last_grid_available = grid_avail
+            elif grid_avail != self._last_grid_available:
+                self._last_grid_available = grid_avail
+                if now - self._last_grid_alert_ts >= 30.0:
+                    self._last_grid_alert_ts = now
+                    if not grid_avail:
+                        eps_w = data.get("eps_power") or 0
+                        soc_txt = f"{soc}%" if soc is not None else "--"
+                        v_txt = f"{v_bat} В" if v_bat is not None else "--"
+                        msg = (
+                            f"⚡ *Увага! Зникла мережа 220В!*\n"
+                            f"Інвертор перейшов на резервне живлення (АКБ: `{soc_txt}`, `{v_txt}`, навантаження: `{eps_w} Вт`)."
+                        )
+                    else:
+                        gv = data.get("grid_voltage")
+                        gf = data.get("grid_freq")
+                        soc_txt = f"{soc}%" if soc is not None else "--"
+                        msg = (
+                            f"✅ *Мережа 220В відновлена!*\n"
+                            f"Напруга мережі: `{gv} В` (`{gf} Гц`), заряд АКБ: `{soc_txt}`."
+                        )
+                    sent_alerts.append(msg)
+
+            # 2. Сповіщення про низький заряд АКБ (гістерезис +5% та антиспам 30 хв)
+            if soc is not None:
+                if soc <= threshold:
+                    if not self._low_battery_alert_active and (now - self._last_low_bat_alert_ts >= 1800.0):
+                        self._low_battery_alert_active = True
+                        self._last_low_bat_alert_ts = now
+                        v_txt = f"{v_bat} В" if v_bat is not None else "--"
+                        sent_alerts.append(
+                            f"🔋 *Увага! Низький заряд АКБ інвертора:* `{soc}%` (`{v_txt}`) — нижче порогу `{threshold}%`!"
+                        )
+                elif soc >= threshold + 5:
+                    self._low_battery_alert_active = False
+
+        if sent_alerts and getattr(self, "telegram", None) is not None:
+            for alert_msg in sent_alerts:
+                try:
+                    self.telegram.notify_admin(alert_msg)
+                except Exception as e:
+                    self.logger.debug(f"Failed to send inverter Telegram alert: {e}")
+
+        return sent_alerts
+
+    def _start_inverter_monitor(self) -> None:
+        """Запускає легкий фоновий потік перевірки алертів інвертора."""
+        if self._inverter_monitor_thread is not None and self._inverter_monitor_thread.is_alive():
+            return
+
+        def _monitor_loop() -> None:
+            interval = max(5.0, float(getattr(self.inverter, "poll_interval_sec", 15.0) or 15.0))
+            while not self._inverter_stop_event.is_set():
+                try:
+                    if self.inverter is not None:
+                        data = self.inverter.get_telemetry()
+                        if data.get("online"):
+                            self.evaluate_inverter_alerts(data)
+                except Exception as e:
+                    self.logger.debug(f"Inverter monitor loop error: {e}")
+                self._inverter_stop_event.wait(interval)
+
+        self._inverter_stop_event.clear()
+        self._inverter_monitor_thread = threading.Thread(
+            target=_monitor_loop,
+            daemon=True,
+            name="InverterAlertMonitor",
+        )
+        self._inverter_monitor_thread.start()
 
     def process_voice_command(self, text: str, source: str = "voice", already_queued: bool = False) -> str:
         """
@@ -375,7 +623,7 @@ class SmartGarage:
             # Enqueue with metadata marked as executed to maintain audit log and stats without double-execution
             self.voice_queue.put_sync(text, source=source, priority=1, metadata={"executed": True})
 
-        reply = self.router.execute(text, session_id="voice")
+        reply = self.router.execute(text, session_id="voice_assistant")
 
         # Notify Telegram admin if configured
         admin_cid = getattr(self.telegram, "admin_chat_id", None) if hasattr(self, "telegram") and self.telegram else None
@@ -405,7 +653,7 @@ class SmartGarage:
                         if cmd.metadata and cmd.metadata.get("executed"):
                             continue
                         self.logger.info(f"[VoiceQueueWorker] Processing async command (source={cmd.source}): «{cmd.text}»")
-                        reply = self.router.execute(cmd.text, session_id="voice")
+                        reply = self.router.execute(cmd.text, session_id="voice_assistant")
                         admin_cid = getattr(self.telegram, "admin_chat_id", None) if hasattr(self, "telegram") and self.telegram else None
                         if admin_cid is not None:
                             try:
@@ -457,3 +705,16 @@ class SmartGarage:
 
         result = self.commands.execute("status")
         self.logger.info(result)
+
+    def shutdown(self) -> None:
+        """Коректно зупиняє фонові сервіси ядра (зокрема інвертор, Telegram, присутність, BLE)."""
+        self._inverter_stop_event.set()
+        if self._inverter_monitor_thread is not None and self._inverter_monitor_thread.is_alive():
+            self._inverter_monitor_thread.join(timeout=2.0)
+        for attr in ("inverter", "telegram", "presence", "bt_sensors"):
+            svc = getattr(self, attr, None)
+            if svc is not None and hasattr(svc, "stop"):
+                try:
+                    svc.stop()
+                except Exception as e:
+                    self.logger.debug(f"Error stopping {attr}: {e}")

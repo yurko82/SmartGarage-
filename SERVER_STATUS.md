@@ -54,14 +54,15 @@
 
 ---
 
-## 4.1. Статус підсистем SmartGarage (Перевірено 03.11.2026)
+## 4.1. Статус підсистем SmartGarage (Перевірено 08.12.2026, база `78367ae` + гілка `fix/audit-2026-12-08`)
 
-- **Прошивка ESP32-S3:** Канонічне джерело істини — `esp32/src/main.cpp` (PlatformIO збірка успішна, застарілі Arduino скетчі архівовано в `esp32/legacy/`).
-- **Сенсори та Клімат:** Датчик 1-го поверху чесно зафіксовано як не встановлений (`not_installed`). Датчики 2-го поверху та підвалу мають поріг свіжості 20 хв; застарілі дані позначаються як історичні (`stale`/`offline`).
-- **Безпека воріт та газу:** Привід воріт заблоковано (`Door drive not installed`), датчик газу не змонтовано.
-- **AI-маршрутизація:** OpenRouter (`google/gemini-2.5-flash`), очищення телеметрії від LAN IP/MAC-адрес, трекінг щоденного бюджету, відключено виконання довільного коду (OpenInterpreter).
-- **Голосовий TTS:** Модульна система (`server/tts/`), baseline — безкоштовний Edge TTS (Поліна), підтримка ElevenLabs Flash v2.5 та HeyGen Turbo REST, явне сповіщення про резервний браузерний Web Speech API.
-- **Тестування та CI:** 181 тест пройдено (100% success), нуль фізичних або платних викликів під час тестів, налаштовано GitHub Actions (`.github/workflows/ci.yml`).
+- **Прошивка ESP32-S3:** Канонічне джерело істини — `esp32/src/main.cpp` (PlatformIO збірка `[SUCCESS]`, RAM `21.6%`, Flash `46.3%`). Додано `IOCFG0=0x2E` при TX на `GPIO 7 / GDO0`, строгий RF-декодер без `raw_fingerprint` та MQTT ACK на `smartgarage/esp32/ack` із `req_id`.
+- **Сенсори та Клімат:** Датчики налаштовуються через `config/devices.yaml` / ESP32 (поріг свіжості 40 хв). Застарілі/офлайн показники не записуються повторно у SQLite і віддаються як `current_temperature: null` із збереженням `last_known_temperature`.
+- **RF 433 МГц (світло підвалу й 2-го поверху):** Серверний тракт, RX-мапінги підвалу (`0x7B98E8`, `0x7B98E4`) та шаблон `pending_mappings` для `floor2_light` оновлено й перевірено в unit/mock тестах; **потребує фізичного приймального тесту на обладнанні** (`basement` і `floor2`).
+- **AI-маршрутизація:** OpenRouter (`google/gemini-3-flash-preview`), повна санітизація outbound payload, консервативний потокобезпечний облік бюджету (`1.25x`), збереження послідовних `tool_calls` та сесії `voice_assistant`.
+- **Голосовий TTS та Voice Service:** Модульна система (`server/tts/`), baseline — Edge TTS (`uk-UA-PolinaNeural`), явне сповіщення UI про браузерний `speechSynthesis`, блокуюче відтворення в голосовому сервісі (зняття `mute` лише після завершення аудіо).
+- **Systemd та Smoke:** Канонічний режим — `systemd --user` (`scripts/run_server.sh`, `loginctl enable-linger`). Профілі Mosquitto генеруються через `scripts/provision_mosquitto.sh`.
+- **Автоматизоване тестування (unit/integration/mock, не апаратний E2E):** `455 passed, 0 failed, 0 skipped` (`coverage 67%`), `ruff` 0, `mypy` 0, `smoke.sh` та `smoke.sh --ci` exit `0`.
 
 
 ---

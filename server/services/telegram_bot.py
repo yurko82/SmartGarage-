@@ -332,12 +332,13 @@ class TelegramBot:
     def _get_main_keyboard(self) -> dict:
         return {
             "keyboard": [
-                [{"text": "📊 Статус гаража"}, {"text": "🌡️ Температура"}],
+                [{"text": "📊 Статус гаража"}, {"text": "⚡ Інвертор"}],
+                [{"text": "🌡️ Температура"}, {"text": "👥 Присутність"}],
                 [{"text": "💡 Світло"}, {"text": "💨 Вентиляція"}],
-                [{"text": "👥 Присутність"}, {"text": "📌 Розпіновка"}]
+                [{"text": "📌 Розпіновка"}],
             ],
             "resize_keyboard": True,
-            "one_time_keyboard": False
+            "one_time_keyboard": False,
         }
 
     def _process_update(self, update: dict):
@@ -408,6 +409,7 @@ class TelegramBot:
                 "🤖 *Smart Garage AI — Пульт керування*\n\n"
                 "Оберіть кнопку в меню або надішліть будь-яке запитання/голосове повідомлення:\n\n"
                 "• 📊 *Статус гаража* — поточний огляд системи\n"
+                "• ⚡ *Інвертор* — стан АКБ, сонячних панелей та мережі 220В\n"
                 "• 🌡️ *Температура* — підменю (1-й поверх, 2-й поверх, підвал, вулиця, графік)\n"
                 "• 👥 *Присутність* — хто зараз біля гаража\n"
                 "• 💡 *Світло* — вмикання/вимикання світла\n"
@@ -417,6 +419,9 @@ class TelegramBot:
 
         elif low in ("📊 статус гаража", "/status", "статус"):
             self._send_status(chat_id)
+
+        elif low in ("⚡ інвертор", "/inverter", "інвертор", "акб", "світло 220", "220в", "інвертор статус"):
+            self._send_inverter_status(chat_id)
 
         elif low in ("🌡️ температура", "🌡️ клімат", "/temp", "/climate", "клімат", "температура"):
             self._send_climate_menu(chat_id)
@@ -568,6 +573,26 @@ class TelegramBot:
             light_status = "🟢 Увімкнено" if state.get("light") else "⚪ Вимкнено"
             fan_status = "🟢 Увімкнено" if state.get("fan") else "⚪ Вимкнено"
 
+            inv_line = ""
+            inv_data = None
+            if hasattr(self.garage, "get_inverter_status"):
+                inv_data = self.garage.get_inverter_status(refresh=False)
+            elif getattr(self.garage, "inverter", None) is not None:
+                inv_data = self.garage.inverter.get_status(refresh=False)
+
+            if isinstance(inv_data, dict) and inv_data.get("enabled"):
+                if inv_data.get("online"):
+                    grid_mark = "🟢 220В є" if inv_data.get("grid_available") else "🔴 220В немає"
+                    soc_val = inv_data.get("battery_soc")
+                    bat_v = inv_data.get("battery_voltage")
+                    eps_w = inv_data.get("eps_power") or 0
+                    inv_line = (
+                        f"• ⚡ *Інвертор:* {grid_mark} | АКБ `{soc_val}%` (`{bat_v} В`) | "
+                        f"Навантаження `{eps_w} Вт`\n"
+                    )
+                else:
+                    inv_line = "• ⚡ *Інвертор:* 🔴 Офлайн\n"
+
             text = (
                 f"📊 *Стан Smart Garage:*\n\n"
                 f"• 📡 *ESP32-S3:* {esp_online}\n"
@@ -576,10 +601,90 @@ class TelegramBot:
                 f"• 🏢 *2-й поверх (LYWSD03MMC):* {f2_status_desc}\n"
                 f"• 💡 *Світло:* {light_status}\n"
                 f"• 💨 *Вентиляція:* {fan_status}\n"
+                f"{inv_line}"
             )
             self.send_message(chat_id, text, reply_markup=self._get_main_keyboard())
         except Exception as e:
             self.send_message(chat_id, f"Помилка отримання статусу: {e}", reply_markup=self._get_main_keyboard())
+
+    def _send_inverter_status(self, chat_id: int):
+        try:
+            data = None
+            if hasattr(self.garage, "get_inverter_status"):
+                data = self.garage.get_inverter_status(refresh=True)
+            elif getattr(self.garage, "inverter", None) is not None:
+                data = self.garage.inverter.get_status(refresh=True)
+
+            if not isinstance(data, dict):
+                self.send_message(
+                    chat_id,
+                    "⚡ *Інвертор:* модуль не ініціалізовано.",
+                    reply_markup=self._get_main_keyboard(),
+                )
+                return
+
+            if not data.get("enabled"):
+                self.send_message(
+                    chat_id,
+                    "⚡ *Інвертор:* вимкнено в конфігурації (`devices.yaml`).",
+                    reply_markup=self._get_main_keyboard(),
+                )
+                return
+
+            if not data.get("online"):
+                err = data.get("error") or "немає зв'язку"
+                self.send_message(
+                    chat_id,
+                    f"🔴 *Інвертор офлайн*\nПричина: `{err}`",
+                    reply_markup=self._get_main_keyboard(),
+                )
+                return
+
+            grid_avail = bool(data.get("grid_available"))
+            grid_txt = (
+                f"🟢 Є (`{data.get('grid_voltage')} В`, `{data.get('grid_freq')} Гц`)"
+                if grid_avail
+                else "🔴 Відсутня (`0 В`)"
+            )
+            pv1_w = data.get("pv1_power") or 0
+            pv2_w = data.get("pv2_power") or 0
+            pv_total = pv1_w + pv2_w
+            chg_w = data.get("charge_power") or 0
+            dischg_w = data.get("discharge_power") or 0
+            eps_w = data.get("eps_power") or 0
+            soc = data.get("battery_soc")
+            bat_v = data.get("battery_voltage")
+
+            lines = [
+                "⚡ *Гібридний інвертор Smart Garage*",
+                "",
+                f"• ⚙️ *Режим:* `{data.get('status_text', 'Онлайн')}`",
+                f"• 🔌 *Мережа 220В:* {grid_txt}",
+                f"• 🔋 *АКБ:* `{soc}%` (`{bat_v} В`)",
+            ]
+            if data.get("low_battery"):
+                lines.append(f"• ⚠️ *УВАГА:* Низький заряд АКБ (поріг `{data.get('low_battery_pct')}%`)!")
+
+            lines.append(f"• ☀️ *Сонце (PV1+PV2):* `{pv_total} Вт` (`{pv1_w}` + `{pv2_w} Вт`)")
+            if chg_w > 0:
+                lines.append(f"• ⬆️ *Заряд АКБ:* `{chg_w} Вт`")
+            if dischg_w > 0:
+                lines.append(f"• ⬇️ *Розряд АКБ:* `{dischg_w} Вт`")
+            lines.append(f"• 🏠 *Навантаження (EPS):* `{eps_w} Вт` (`{data.get('eps_voltage')} В`)")
+            lines.append(
+                f"• 🌡️ *Температура:* корпус `{data.get('temp_inner')}°C`, "
+                f"радіатори `{data.get('temp_rad1')}°C` / `{data.get('temp_rad2')}°C`"
+            )
+            if data.get("last_updated_iso"):
+                lines.append(f"• 🕒 *Оновлено:* `{data.get('last_updated_iso')}`")
+
+            self.send_message(chat_id, "\n".join(lines), reply_markup=self._get_main_keyboard())
+        except Exception as e:
+            self.send_message(
+                chat_id,
+                f"⚠️ Помилка отримання даних інвертора: {e}",
+                reply_markup=self._get_main_keyboard(),
+            )
 
     def _send_climate_menu(self, chat_id: int, message_id: int | None = None):
         try:

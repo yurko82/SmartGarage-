@@ -3188,6 +3188,360 @@ class TestWebUISecurityAndContracts(unittest.TestCase):
             self.assertNotIn(forbidden, squad_html)
 
 
+class TestWebAuditContracts(unittest.TestCase):
+    """Тести аудиту Web API та UI: свіжість сенсорів, захист від старих/майбутніх пакетів, TTS fallback, SSOT 503."""
+
+    def setUp(self):
+        import server.webapp as webapp
+        from server.sensors.freshness import build_sensor_payload
+
+        self.webapp = webapp
+        self.app = webapp.app
+        self.app.testing = True
+        self.client = self.app.test_client()
+        self.garage = webapp.garage
+        self.build_sensor_payload = build_sensor_payload
+
+    def test_floors_freshness_online_stale_offline_not_installed(self):
+        """Перевірка статусів online, stale, offline та not_installed у /api/garage/state."""
+        now = time.time()
+        mock_bt = {
+            "floors": {
+                "floor1": self.build_sensor_payload(
+                    floor="floor1",
+                    name="1-й поверх (Гараж)",
+                    installed=False,
+                    mac=None,
+                    now=now,
+                ),
+                "floor2": self.build_sensor_payload(
+                    floor="floor2",
+                    name="2-й поверх",
+                    installed=True,
+                    mac="00:11:22:33:44:11",
+                    temperature=21.0,
+                    humidity=50.0,
+                    last_updated=now - 30,
+                    is_online_reported=True,
+                    source="ble_direct",
+                    now=now,
+                ),
+                "basement": self.build_sensor_payload(
+                    floor="basement",
+                    name="Підвал",
+                    installed=True,
+                    mac="00:11:22:33:44:22",
+                    temperature=16.5,
+                    humidity=60.0,
+                    last_updated=now - 3600,
+                    is_online_reported=False,
+                    source="sqlite_history",
+                    now=now,
+                ),
+            }
+        }
+        mock_esp = {
+            "online": True,
+            "last_seen": now,
+            "floors": {
+                "floor1": {"installed": False, "mac": None},
+            },
+        }
+        with patch.object(self.garage.bt_sensors, "get_telemetry", return_value=mock_bt), \
+             patch.object(self.garage.esp32, "get_telemetry", return_value=mock_esp):
+            res = self.client.get("/api/garage/state")
+            self.assertEqual(res.status_code, 200)
+            st = res.get_json()["state"]
+            self.assertEqual(st["floors"]["floor1"]["status"], "not_installed")
+            self.assertEqual(st["floors"]["floor2"]["status"], "online")
+            self.assertEqual(st["floors"]["floor2"]["current_temperature"], 21.0)
+            self.assertEqual(st["floors"]["basement"]["status"], "stale")
+            self.assertIsNone(st["floors"]["basement"]["current_temperature"])
+            self.assertEqual(st["current_temperature"], 21.0)
+
+        # Офлайн сенсор (нещодавно, але is_online_reported=False) -> offline, current_temperature=None
+        mock_bt["floors"]["floor2"] = self.build_sensor_payload(
+            floor="floor2",
+            name="2-й поверх",
+            installed=True,
+            mac="00:11:22:33:44:11",
+            temperature=21.0,
+            humidity=50.0,
+            last_updated=now - 120,
+            is_online_reported=False,
+            source="ble_direct",
+            now=now,
+        )
+        with patch.object(self.garage.bt_sensors, "get_telemetry", return_value=mock_bt), \
+             patch.object(self.garage.esp32, "get_telemetry", return_value=mock_esp):
+            res = self.client.get("/api/garage/state")
+            st = res.get_json()["state"]
+            self.assertEqual(st["floors"]["floor2"]["status"], "offline")
+            self.assertIsNone(st["floors"]["floor2"]["current_temperature"])
+            self.assertIsNone(st["current_temperature"])
+            self.assertIsNone(st["temperature"])
+
+    def test_esp32_telemetry_rejects_future_timestamp_and_ignores_duplicate_old_packets(self):
+        """Майбутній timestamp > now + 60 відхиляється; повторна доставка старого пакета не роздуває TelemetryDB."""
+        now = time.time()
+        with patch("server.webapp.verify_esp32_auth", return_value=True), \
+             patch.object(self.webapp.telemetry_rate_limiter, "is_rate_limited", return_value=(False, 0)):
+            # 1. Майбутній timestamp (+3600с) -> 400
+            res_future = self.client.post(
+                "/api/esp32/telemetry",
+                json={
+                    "timestamp": now + 3600,
+                    "nonce": f"future-{now}",
+                    "online": True,
+                    "temperature": 22.0,
+                    "humidity": 50.0,
+                },
+            )
+            self.assertEqual(res_future.status_code, 400)
+
+            # 2. Повторна доставка старого/повторного пакета з тим самим sample_timestamp
+            sample_ts = now - 60.0
+            payload_1 = {
+                "timestamp": now,
+                "nonce": f"n1-{now}",
+                "online": True,
+                "temperature": 20.5,
+                "humidity": 55.0,
+                "sample_timestamp": sample_ts,
+                "floors": {
+                    "floor2": {
+                        "mac": "00:11:22:33:44:55",
+                        "name": "2-й поверх",
+                        "temperature": 20.5,
+                        "humidity": 55.0,
+                        "online": True,
+                        "sample_timestamp": sample_ts,
+                    }
+                },
+            }
+            payload_2 = {
+                "timestamp": now + 1,
+                "nonce": f"n2-{now}",
+                "online": True,
+                "temperature": 20.5,
+                "humidity": 55.0,
+                "sample_timestamp": sample_ts,
+                "floors": {
+                    "floor2": {
+                        "mac": "00:11:22:33:44:55",
+                        "name": "2-й поверх",
+                        "temperature": 20.5,
+                        "humidity": 55.0,
+                        "online": True,
+                        "sample_timestamp": sample_ts,
+                    }
+                },
+            }
+            hist_before = len(self.webapp.telemetry_history.get_all())
+            db_count_before = len(self.garage.telemetry_db.get_history(floor="floor2", hours=24))
+            with patch.object(self.garage.esp32, "update_from_webhook", return_value=True), \
+                 patch.object(self.garage.automation, "evaluate_telemetry"):
+                r1 = self.client.post("/api/esp32/telemetry", json=payload_1)
+                self.assertEqual(r1.status_code, 200)
+                hist_after_1 = len(self.webapp.telemetry_history.get_all())
+                db_count_after_1 = len(self.garage.telemetry_db.get_history(floor="floor2", hours=24))
+
+                r2 = self.client.post("/api/esp32/telemetry", json=payload_2)
+                self.assertEqual(r2.status_code, 200)
+                hist_after_2 = len(self.webapp.telemetry_history.get_all())
+                db_count_after_2 = len(self.garage.telemetry_db.get_history(floor="floor2", hours=24))
+
+            self.assertLessEqual(hist_after_1 - hist_before, 1)
+            self.assertEqual(hist_after_2, hist_after_1)
+            self.assertLessEqual(db_count_after_1 - db_count_before, 1)
+            self.assertEqual(db_count_after_2, db_count_after_1)
+
+    def test_voice_tts_browser_fallback_contract_and_ui_notice(self):
+        """Помилка синтезу /api/voice/tts повертає browser_fallback=True та fallback_mode='speechSynthesis', а app.js інформує користувача."""
+        with patch.object(self.webapp.tts_manager, "synthesize", side_effect=RuntimeError("TTS unavailable")), \
+             patch.object(self.webapp.tts_rate_limiter, "is_rate_limited", return_value=(False, 0)):
+            res = self.client.post("/api/voice/tts", json={"text": "Привіт, гараж!"})
+            self.assertEqual(res.status_code, 503)
+            data = res.get_json()
+            self.assertFalse(data["success"])
+            self.assertTrue(data["browser_fallback"])
+            self.assertEqual(data["fallback_mode"], "speechSynthesis")
+
+        root = Path(__file__).resolve().parent.parent
+        app_js = (root / "server" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("Озвучення: Браузер (резерв)", app_js)
+        self.assertIn("Серверне озвучення недоступне — використано резервний синтез браузера (speechSynthesis).", app_js)
+        self.assertIn("Озвучення: Увімк", app_js)
+
+    def test_rf_control_routes_return_503_when_unconfirmed(self):
+        """Непідтверджені (False / timeout / offline) команди /api/rf/* чесно повертають HTTP 503 (SSOT)."""
+        headers = {"X-Admin-PIN": os.environ.get("ADMIN_PIN", "1234"), "X-Enforce-Auth": "false"}
+        routes = [
+            ("POST", "/api/rf/pair", {"duration": 30}, "rf_pair"),
+            ("POST", "/api/rf/pair_stop", {}, "rf_pair_stop"),
+            ("POST", "/api/rf/learn/start", {"duration": 30}, "rf_learn_start"),
+            ("POST", "/api/rf/learn/stop", {}, "rf_learn_stop"),
+            ("POST", "/api/rf/relays/r1/test", {"action": "on"}, "test_rf_relay"),
+            ("POST", "/api/rf/relays/r1/pair", {"duration": 15}, "pair_rf_relay"),
+            ("POST", "/api/rf/transmit", {"code": 123456}, "rf_transmit"),
+        ]
+        for method, url, body, method_name in routes:
+            with patch.object(self.garage.esp32, method_name, return_value=False):
+                res = self.client.open(url, method=method, json=body, headers=headers)
+                self.assertEqual(res.status_code, 503, f"Expected 503 for {url}")
+                data = res.get_json()
+                self.assertFalse(data["success"])
+                self.assertTrue(data.get("pending"))
+                self.assertFalse(data.get("confirmed"))
+
+    def test_inverter_api_and_garage_state_contract(self):
+        """GET /api/inverter (включно з ?refresh=1), /api/garage/state та синхронізація api.js + UI."""
+        sample_inv = {
+            "enabled": True,
+            "online": True,
+            "error": None,
+            "grid_available": True,
+            "low_battery": False,
+            "low_battery_pct": 20,
+            "status": 0,
+            "status_text": "Заряд від мережі",
+            "battery_voltage": 53.4,
+            "battery_soc": 85,
+            "pv1_power": 1200,
+            "pv2_power": 450,
+            "charge_power": 800,
+            "discharge_power": 0,
+            "grid_voltage": 221.3,
+            "eps_power": 350,
+            "temp_inner": 34,
+        }
+        with patch.object(self.garage, "get_inverter_status", return_value=sample_inv, create=True) as mock_inv:
+            res = self.client.get("/api/inverter")
+            self.assertEqual(res.status_code, 200)
+            data = res.get_json()
+            self.assertEqual(data["status"], "ok")
+            self.assertTrue(data["inverter"]["online"])
+            self.assertEqual(data["inverter"]["battery_soc"], 85)
+            mock_inv.assert_called_with(refresh=False)
+
+            res_refresh = self.client.get("/api/inverter?refresh=1")
+            self.assertEqual(res_refresh.status_code, 200)
+            mock_inv.assert_called_with(refresh=True)
+
+            state_res = self.client.get("/api/garage/state")
+            self.assertEqual(state_res.status_code, 200)
+            st = state_res.get_json()["state"]
+            self.assertIn("inverter", st)
+            self.assertEqual(st["inverter"]["grid_voltage"], 221.3)
+
+        # Коли сервіс вимкнено -> online=False
+        with patch.object(self.garage, "get_inverter_status", return_value={"enabled": False, "online": False}, create=True):
+            res_disabled = self.client.get("/api/inverter")
+            self.assertEqual(res_disabled.status_code, 200)
+            self.assertFalse(res_disabled.get_json()["inverter"]["online"])
+
+        root = Path(__file__).resolve().parent.parent
+        api_js = (root / "server" / "static" / "js" / "api.js").read_text(encoding="utf-8")
+        self.assertIn("getInverter", api_js)
+        self.assertIn("/api/inverter", api_js)
+        index_html = (root / "server" / "templates" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("inverterCard", index_html)
+        self.assertIn("refreshInverterBtn", index_html)
+
+    def test_dashboard_seven_hub_tiles_and_inverter_section(self):
+        """GET /dashboard віддає 200 OK, містить усі 7 плашок/розділів включно з інвертором і cache-buster."""
+        res = self.client.get("/dashboard")
+        self.assertEqual(res.status_code, 200)
+        html = res.get_data(as_text=True)
+
+        self.assertIn('id="dashHomeView"', html)
+        self.assertIn('id="dashSectionView"', html)
+        self.assertIn('id="btnSectionBack"', html)
+
+        expected_sections = (
+            "garage",
+            "sensors",
+            "inverter",
+            "music",
+            "projector",
+            "assistant",
+            "admin",
+        )
+        for sec in expected_sections:
+            self.assertIn(f'id="hubTile_{sec}"', html)
+            self.assertIn(f'id="section-{sec}"', html)
+            self.assertIn(f'data-section="{sec}"', html)
+
+        # Детальна телеметрія інвертора та кнопка примусового оновлення
+        for inv_id in (
+            "btnDashInvRefresh",
+            "dashInvOnlineBadge",
+            "dashInvSoc",
+            "dashInvBatVoltage",
+            "dashInvBatBar",
+            "dashInvChargePower",
+            "dashInvDischargePower",
+            "dashInvGridStatus",
+            "dashInvGridVoltage",
+            "dashInvGridFreq",
+            "dashInvPvTotal",
+            "dashInvPv1Power",
+            "dashInvPv2Power",
+            "dashInvEpsPower",
+            "dashInvInvPower",
+            "dashInvRecPower",
+            "dashInvTempInner",
+            "dashInvSn",
+            "dashInvDongleSn",
+        ):
+            self.assertIn(f'id="{inv_id}"', html)
+
+        # Cache-buster оновлено у dashboard.html та index.html до ?v=0.9.0
+        self.assertIn("theme.css?v=0.9.0", html)
+        self.assertIn("dashboard.css?v=0.9.0", html)
+        self.assertIn("dashboard.js?v=0.9.0", html)
+        self.assertIn("api.js?v=0.9.0", html)
+        self.assertIn("hud-fx.js?v=0.9.0", html)
+        self.assertIn('name="theme-color" content="#030b10"', html)
+
+        res_index = self.client.get("/")
+        self.assertEqual(res_index.status_code, 200)
+        index_html = res_index.get_data(as_text=True)
+        self.assertIn("theme.css?v=0.9.0", index_html)
+        self.assertIn("style.css?v=0.9.0", index_html)
+        self.assertIn("api.js?v=0.9.0", index_html)
+        self.assertIn("app.js?v=0.9.0", index_html)
+        self.assertIn("hud-fx.js?v=0.9.0", index_html)
+        self.assertIn('name="theme-color" content="#030b10"', index_html)
+
+        # Живі голографічні HUD-елементи присутні на обох сторінках (/ і /dashboard)
+        for page_name, page_html in (("index.html", index_html), ("dashboard.html", html)):
+            for marker in (
+                'class="hud-backdrop"',
+                'class="hud-grid-floor"',
+                'class="hud-pcb-svg"',
+                'id="hudParticlesCanvas"',
+                "hex-badge-cyan",
+                "hex-badge-amber",
+                'class="hud-radar"',
+                'class="hud-equalizer"',
+            ):
+                self.assertIn(marker, page_html, f"Відсутній HUD-елемент {marker} у {page_name}")
+
+        # Статичні ресурси HUD віддаються з HTTP 200
+        for asset_path in ("/static/js/hud-fx.js", "/static/css/theme.css", "/static/css/style.css", "/static/css/dashboard.css"):
+            with self.client.get(asset_path) as asset_res:
+                self.assertEqual(asset_res.status_code, 200, f"Не вдалося завантажити {asset_path}")
+
+        root = Path(__file__).resolve().parent.parent
+        dash_js = (root / "server" / "static" / "js" / "dashboard.js").read_text(encoding="utf-8")
+        self.assertIn("renderDashboardInverter", dash_js)
+        self.assertIn("refreshInverterNow", dash_js)
+        self.assertIn("openSection", dash_js)
+        self.assertIn("showHomeView", dash_js)
+        self.assertIn("/api/inverter?refresh=1", dash_js)
+
+
 if __name__ == "__main__":
     unittest.main()
 

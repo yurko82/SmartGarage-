@@ -66,10 +66,11 @@ class TTSManager:
         max_retries: int | None = None,
         enabled: bool | None = None,
     ):
-        tts_cfg = config.get("tts", {})
+        tts_cfg = config.get("tts", {}) if isinstance(config, dict) else {}
         self.enabled = tts_cfg.get("enabled", True) if enabled is None else enabled
         self.active_provider_name = (active_provider or tts_cfg.get("provider", "edge")).lower().strip()
-        self.fallback_provider_name = (fallback_provider or tts_cfg.get("fallback_provider", "edge")).lower().strip()
+        raw_fb = fallback_provider if fallback_provider is not None else tts_cfg.get("fallback_provider", "edge")
+        self.fallback_provider_name = str(raw_fb or "").lower().strip()
         self.active_voice_id = active_voice_id or tts_cfg.get("voice_id", "uk-UA-PolinaNeural")
         self.max_text_length = int(max_text_length or tts_cfg.get("max_text_length", 500))
         self.timeout = float(timeout or tts_cfg.get("timeout_seconds", 10.0))
@@ -144,9 +145,12 @@ class TTSManager:
         # 3. ElevenLabs Flash/Turbo
         eleven_key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
         eleven_voice = self.active_voice_id if self.active_provider_name == "elevenlabs" else None
+        tts_cfg = config.get("tts", {}) if isinstance(config, dict) else {}
+        raw_model = str(tts_cfg.get("model") or "").strip()
+        eleven_model = raw_model if (raw_model and raw_model.lower() != "edge") else "eleven_flash_v2_5"
         self._providers["elevenlabs"] = ElevenLabsTTSProvider(
             api_key=eleven_key,
-            model="eleven_flash_v2_5",
+            model=eleven_model,
             default_voice_id=eleven_voice,
             timeout=self.timeout,
             max_retries=self.max_retries,
@@ -186,11 +190,22 @@ class TTSManager:
         self._save_settings()
         return True
 
+    @property
+    def effective_fallback_provider_name(self) -> str | None:
+        """Повертає ім'я реального резервного серверного провайдера або None, якщо він збігається з основним."""
+        fb = (self.fallback_provider_name or "").lower().strip()
+        if not fb or fb == self.active_provider_name:
+            return None
+        return fb
+
     def get_providers_status(self) -> dict[str, Any]:
         """Повертає статус конфігурації провайдерів без розкриття секретних ключів."""
+        eff_fb = self.effective_fallback_provider_name
         status = {
             "active_provider": self.active_provider_name,
-            "fallback_provider": self.fallback_provider_name,
+            "fallback_provider": eff_fb,
+            "effective_fallback_provider": eff_fb,
+            "fallback_available": eff_fb is not None,
             "active_voice_id": self.active_voice_id,
             "max_text_length": self.max_text_length,
             "providers": {},
@@ -284,7 +299,8 @@ class TTSManager:
             logger.info(f"Провайдер '{chosen_prov_name}' не налаштований. Використовуємо fallback '{self.fallback_provider_name}'.")
 
         # Fallback на резервний провайдер
-        fallback_prov = self.get_provider(self.fallback_provider_name)
+        eff_fb_name = self.effective_fallback_provider_name
+        fallback_prov = self.get_provider(eff_fb_name) if eff_fb_name else None
         if fallback_prov and fallback_prov.name != chosen_prov_name and fallback_prov.is_configured():
             try:
                 fb_voice = "uk-UA-PolinaNeural" if fallback_prov.name == "edge" else None
@@ -295,47 +311,96 @@ class TTSManager:
                     self.cache.put(fallback_prov.name, res.voice_id, clean_text, res.audio_bytes, res.content_type)
                 return res
             except Exception as fb_err:
-                logger.error(f"Резервний TTS провайдер '{self.fallback_provider_name}' також зазнав помилки: {fb_err}")
+                logger.error(f"Резервний TTS провайдер '{eff_fb_name}' також зазнав помилки: {fb_err}")
                 raise TTSError(
-                    f"Синтез мовлення не вдався. Основний: {primary_error}; Резервний: {fb_err}"
+                    f"Синтез мовлення не вдався. Основний: {primary_error}; Резервний: {fb_err}",
+                    browser_fallback_recommended=True,
                 )
 
-        # Якщо fallback не вдалося виконати
-        raise TTSError(f"Помилка синтезу мовлення: {primary_error}")
+        # Якщо серверний fallback недоступний або не спрацював — рекомендуємо браузерний fallback
+        raise TTSError(
+            f"Помилка синтезу мовлення: {primary_error}",
+            browser_fallback_recommended=True,
+        )
 
-    def speak_locally(self, text: str, voice_id: str | None = None):
-        """Асинхронно синтезує та відтворює звук на хостовому PipeWire / Bluetooth аудіовиході."""
-        def _worker():
+    def speak_locally(
+        self,
+        text: str,
+        voice_id: str | None = None,
+        wait: bool = False,
+        on_complete: Any = None,
+    ) -> bool:
+        """Синтезує та відтворює звук на хостовому PipeWire / Bluetooth аудіовиході.
+
+        При wait=True блокує потік до реального завершення процесу програвача і повертає True лише при returncode == 0.
+        При wait=False запускає відтворення у фоновому потоці та повертає True, якщо потік запущено.
+        """
+        if not text or not text.strip():
+            if on_complete:
+                try:
+                    on_complete(False)
+                except Exception:
+                    pass
+            return False
+
+        def _play_sync() -> bool:
+            success = False
             try:
                 res = self.synthesize(text, voice_id=voice_id)
-                if not res.audio_bytes:
-                    return
+                if res and res.audio_bytes:
+                    self.cache.cache_dir.mkdir(parents=True, exist_ok=True)
+                    ext = ".wav" if "wav" in res.content_type else ".mp3"
+                    tmp_file = self.cache.cache_dir / f"local_playback{ext}"
+                    tmp_file.write_bytes(res.audio_bytes)
 
-                # Зберігаємо у тимчасовий файл для системного програвача
-                ext = ".wav" if "wav" in res.content_type else ".mp3"
-                tmp_file = self.cache.cache_dir / f"local_playback{ext}"
-                tmp_file.write_bytes(res.audio_bytes)
-
-                # 1. Програвач PipeWire (pw-play)
-                p1 = subprocess.run(["pw-play", str(tmp_file)], capture_output=True, timeout=20)
-                if p1.returncode == 0:
-                    return
-
-                # 2. GStreamer play
-                p2 = subprocess.run(["gst-play-1.0", "--no-interactive", str(tmp_file)], capture_output=True, timeout=20)
-                if p2.returncode == 0:
-                    return
+                    for cmd in (
+                        ["pw-play", str(tmp_file)],
+                        ["gst-play-1.0", "--no-interactive", str(tmp_file)],
+                    ):
+                        try:
+                            proc = subprocess.run(cmd, capture_output=True, timeout=20)
+                            if proc.returncode == 0:
+                                success = True
+                                return True
+                        except FileNotFoundError:
+                            continue
             except Exception as e:
                 logger.warning(f"Помилка локального відтворення TTS: {e}")
 
-            # 3. Аварійний резерв spd-say
+            # Аварійний резерв spd-say
             try:
                 clean = normalize_ukrainian_text(text, max_length=self.max_text_length)
-                subprocess.run(["spd-say", "-l", "uk", "-r", "0", clean], timeout=15)
+                if clean:
+                    proc = subprocess.run(["spd-say", "-l", "uk", "-r", "0", clean], capture_output=True, timeout=15)
+                    if proc.returncode == 0:
+                        success = True
+                        return True
             except Exception as ex:
                 logger.error(f"Fallback spd-say зазнав невдачі: {ex}")
+            return False
+
+        def _worker():
+            ok = False
+            try:
+                ok = _play_sync()
+            finally:
+                if on_complete:
+                    try:
+                        on_complete(ok)
+                    except Exception:
+                        pass
+
+        if wait:
+            ok = _play_sync()
+            if on_complete:
+                try:
+                    on_complete(ok)
+                except Exception:
+                    pass
+            return ok
 
         threading.Thread(target=_worker, daemon=True).start()
+        return True
 
 
 # Глобальний екземпляр TTSManager
