@@ -1992,12 +1992,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 chip.classList.add('active');
             }
 
-            const imgHtml = st.favicon ? `<img src="${st.favicon}" alt="" onerror="this.style.display='none'">` : '<span>📻</span>';
+            const iconHtml = st.favicon
+                ? `<img src="${st.favicon}" alt="" loading="lazy" onerror="this.parentElement.textContent='📻'">`
+                : '📻';
             const cleanName = st.name.length > 22 ? st.name.substring(0, 20) + '...' : st.name;
             const primaryTag = st.tags ? st.tags.split(',')[0].trim() : '';
 
             chip.innerHTML = `
-                ${imgHtml}
+                <span class="radio-icon-box">${iconHtml}</span>
                 <span title="${st.name}">${cleanName}</span>
                 ${primaryTag ? `<span class="radio-tag">${primaryTag}</span>` : ''}
             `;

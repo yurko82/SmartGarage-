@@ -3109,7 +3109,7 @@ class TestWebUISecurityAndContracts(unittest.TestCase):
         self.assertEqual(res_index.status_code, 200)
         index_body = res_index.get_data(as_text=True)
         self.assertIn('href="/squad"', index_body)
-        self.assertIn("Штаб ботів", index_body)
+        self.assertIn("Штаб", index_body)
 
         res_squad = self.client.get("/squad")
         self.assertEqual(res_squad.status_code, 200)
@@ -3496,10 +3496,10 @@ class TestWebAuditContracts(unittest.TestCase):
         ):
             self.assertIn(f'id="{inv_id}"', html)
 
-        # Cache-buster оновлено у dashboard.html та index.html до ?v=0.9.0
+        # Cache-buster оновлено у dashboard.html та index.html
         self.assertIn("theme.css?v=0.9.0", html)
-        self.assertIn("dashboard.css?v=0.9.0", html)
-        self.assertIn("dashboard.js?v=0.9.0", html)
+        self.assertIn("dashboard.css?v=0.9.1", html)
+        self.assertIn("dashboard.js?v=0.9.1", html)
         self.assertIn("api.js?v=0.9.0", html)
         self.assertIn("hud-fx.js?v=0.9.0", html)
         self.assertIn('name="theme-color" content="#030b10"', html)
@@ -3507,26 +3507,27 @@ class TestWebAuditContracts(unittest.TestCase):
         res_index = self.client.get("/")
         self.assertEqual(res_index.status_code, 200)
         index_html = res_index.get_data(as_text=True)
-        self.assertIn("theme.css?v=0.9.0", index_html)
-        self.assertIn("style.css?v=0.9.0", index_html)
-        self.assertIn("api.js?v=0.9.0", index_html)
-        self.assertIn("app.js?v=0.9.0", index_html)
-        self.assertIn("hud-fx.js?v=0.9.0", index_html)
-        self.assertIn('name="theme-color" content="#030b10"', index_html)
+        self.assertIn("theme.css?v=1.0.0", index_html)
+        self.assertIn("style.css?v=1.0.1", index_html)
+        self.assertIn("api.js?v=1.0.0", index_html)
+        self.assertIn("app.js?v=1.0.1", index_html)
+        self.assertIn("hud-fx.js?v=1.0.0", index_html)
+        self.assertIn('name="theme-color" content="#040c12"', index_html)
 
         # Живі голографічні HUD-елементи присутні на обох сторінках (/ і /dashboard)
-        for page_name, page_html in (("index.html", index_html), ("dashboard.html", html)):
-            for marker in (
-                'class="hud-backdrop"',
-                'class="hud-grid-floor"',
-                'class="hud-pcb-svg"',
-                'id="hudParticlesCanvas"',
-                "hex-badge-cyan",
-                "hex-badge-amber",
-                'class="hud-radar"',
-                'class="hud-equalizer"',
-            ):
-                self.assertIn(marker, page_html, f"Відсутній HUD-елемент {marker} у {page_name}")
+        for marker in ('class="hud-backdrop"', 'class="hud-grid-bg"', 'id="hudParticlesCanvas"'):
+            self.assertIn(marker, index_html, f"Відсутній HUD-елемент {marker} у index.html")
+        for marker in (
+            'class="hud-backdrop"',
+            'class="hud-grid-floor"',
+            'class="hud-pcb-svg"',
+            'id="hudParticlesCanvas"',
+            "hex-badge-cyan",
+            "hex-badge-amber",
+            'class="hud-radar"',
+            'class="hud-equalizer"',
+        ):
+            self.assertIn(marker, html, f"Відсутній HUD-елемент {marker} у dashboard.html")
 
         # Статичні ресурси HUD віддаються з HTTP 200
         for asset_path in ("/static/js/hud-fx.js", "/static/css/theme.css", "/static/css/style.css", "/static/css/dashboard.css"):
@@ -3540,6 +3541,31 @@ class TestWebAuditContracts(unittest.TestCase):
         self.assertIn("openSection", dash_js)
         self.assertIn("showHomeView", dash_js)
         self.assertIn("/api/inverter?refresh=1", dash_js)
+
+    def test_chart_per_floor_and_radio_icon_box_contract(self):
+        """Графік телеметрії не змішує поверхи, а іконки радіо мають фіксований 22x22 бокс і fallback."""
+        root = Path(__file__).resolve().parent.parent
+        index_html = (root / "server" / "templates" / "index.html").read_text(encoding="utf-8")
+        for floor_key in ("all", "floor1", "basement", "floor2"):
+            self.assertIn(f'data-chart-floor="{floor_key}"', index_html)
+
+        app_js = (root / "server" / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("/api/telemetry/history?floor=floor1&hours=24", app_js)
+        self.assertIn("/api/telemetry/history?floor=basement&hours=24", app_js)
+        self.assertIn("/api/telemetry/history?floor=floor2&hours=24", app_js)
+        self.assertIn("radio-icon-box", app_js)
+        self.assertIn("this.parentElement.textContent='📻'", app_js)
+
+        dash_js = (root / "server" / "static" / "js" / "dashboard.js").read_text(encoding="utf-8")
+        self.assertIn("radio-icon-box", dash_js)
+        self.assertIn("this.parentElement.textContent='📻'", dash_js)
+
+        for css_name in ("style.css", "dashboard.css"):
+            css_text = (root / "server" / "static" / "css" / css_name).read_text(encoding="utf-8")
+            self.assertIn(".radio-chip", css_text)
+            self.assertIn(".radio-icon-box", css_text)
+            self.assertIn("width: 22px;", css_text)
+            self.assertIn("height: 22px;", css_text)
 
 
 if __name__ == "__main__":

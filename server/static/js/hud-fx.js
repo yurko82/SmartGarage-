@@ -1,10 +1,10 @@
 /* ==========================================================================
-   Smart Garage — Holographic Industrial HUD FX Engine (hud-fx.js)
-   Спільний легкий модуль живих голографічних ефектів для / та /dashboard:
-   - Canvas-шар ціанових мікро-частинок і нижніх бурштиново-золотих іскор
-   - Інтерактивне підсвічування під курсором (--mx, --my)
-   - Енергетичний імпульс-хвиля (ripple) при натисканні
-   - Повна повага до prefers-reduced-motion та пауза при document.hidden
+   Smart Garage — Refined HUD FX Engine (hud-fx.js) v1.0.0
+   Легкий, спокійний модуль ефектів для / та /dashboard:
+   - Невагомий canvas-шар рідких мікро-частинок (низька прозорість, пауза при hidden)
+   - Делікатне hover-підсвічування карток (--mx, --my)
+   - Стриманий тактильний ripple-відгук при кліку/тапі
+   - Хелпер SmartGarageHUD.updateBatteryDonut() для кругового індикатора АКБ
    ========================================================================== */
 
 (function initSmartGarageHudFx() {
@@ -28,21 +28,8 @@
     }
 
     // ----------------------------------------------------------------------
-    // 1. CANVAS PARTICLES: Holographic Cyan Motes + Bottom Molten Amber Sparks
+    // 1. ULTRA-LIGHTWEIGHT AMBIENT PARTICLES (low opacity, serene)
     // ----------------------------------------------------------------------
-    const CYAN_PALETTE = [
-        'rgba(0, 229, 255, ',
-        'rgba(56, 246, 255, ',
-        'rgba(125, 249, 255, ',
-        'rgba(0, 184, 212, '
-    ];
-    const AMBER_PALETTE = [
-        'rgba(255, 179, 0, ',
-        'rgba(255, 213, 79, ',
-        'rgba(255, 145, 0, ',
-        'rgba(255, 111, 0, '
-    ];
-
     let canvas = null;
     let ctx = null;
     let width = 0;
@@ -53,43 +40,29 @@
     let lastTs = 0;
 
     function createParticle(kind, initialSpawn) {
-        const isAmber = kind === 'amber';
         const w = Math.max(width, 320);
         const h = Math.max(height, 320);
-
-        if (isAmber) {
-            return {
-                kind: 'amber',
-                x: Math.random() * w,
-                y: initialSpawn ? h * (0.76 + Math.random() * 0.24) : h + Math.random() * 24,
-                vx: (Math.random() - 0.5) * 14,
-                vy: -(14 + Math.random() * 24),
-                size: 1.1 + Math.random() * 2.1,
-                alpha: 0.28 + Math.random() * 0.58,
-                phase: Math.random() * Math.PI * 2,
-                twinkleSpeed: 1.6 + Math.random() * 2.2,
-                color: AMBER_PALETTE[Math.floor(Math.random() * AMBER_PALETTE.length)]
-            };
-        }
+        const isAmber = kind === 'amber';
 
         return {
-            kind: 'cyan',
-            x: Math.random() * w,
-            y: initialSpawn ? Math.random() * (h * 0.85) : h * 0.84 + Math.random() * 30,
-            vx: (Math.random() - 0.5) * 10,
-            vy: -(6 + Math.random() * 14),
-            size: 0.9 + Math.random() * 1.9,
-            alpha: 0.2 + Math.random() * 0.48,
+            kind: isAmber ? 'amber' : 'cyan',
+            x: isAmber ? w * (0.55 + Math.random() * 0.45) : Math.random() * w,
+            y: initialSpawn
+                ? (isAmber ? h * (0.72 + Math.random() * 0.28) : Math.random() * h)
+                : h + Math.random() * 20,
+            vx: (Math.random() - 0.5) * 4,
+            vy: -(3 + Math.random() * 6),
+            size: 0.9 + Math.random() * 1.1,
+            alpha: isAmber ? (0.10 + Math.random() * 0.14) : (0.07 + Math.random() * 0.12),
             phase: Math.random() * Math.PI * 2,
-            twinkleSpeed: 1.1 + Math.random() * 1.8,
-            color: CYAN_PALETTE[Math.floor(Math.random() * CYAN_PALETTE.length)]
+            twinkleSpeed: 0.6 + Math.random() * 0.9
         };
     }
 
     function seedParticles() {
         const isCompact = width < 768;
-        const cyanCount = isCompact ? 16 : 24;
-        const amberCount = isCompact ? 11 : 16;
+        const cyanCount = isCompact ? 7 : 12;
+        const amberCount = isCompact ? 4 : 6;
         particles = [];
         for (let i = 0; i < cyanCount; i += 1) {
             particles.push(createParticle('cyan', true));
@@ -114,68 +87,34 @@
             seedParticles();
         }
         if (prefersReducedMotion) {
-            drawParticlesFrame(0, false);
+            ctx.clearRect(0, 0, width, height);
         }
     }
 
     function drawParticlesFrame(dt, animate) {
         if (!ctx) return;
         ctx.clearRect(0, 0, width, height);
+        if (prefersReducedMotion) return;
 
         const timeSec = performance.now() * 0.001;
         for (let i = 0; i < particles.length; i += 1) {
             const p = particles[i];
-
             if (animate) {
-                const sway = Math.sin(timeSec * p.twinkleSpeed + p.phase) * (p.kind === 'amber' ? 8 : 5);
-                p.x += (p.vx + sway) * dt;
+                p.x += (p.vx + Math.sin(timeSec * p.twinkleSpeed + p.phase) * 2) * dt;
                 p.y += p.vy * dt;
-
-                if (p.kind === 'amber') {
-                    // Загасання та переродження іскор уздовж нижньої енергошини
-                    if (p.y < height * 0.66 || p.x < -20 || p.x > width + 20) {
-                        particles[i] = createParticle('amber', false);
-                        continue;
-                    }
-                } else {
-                    if (p.y < -16 || p.x < -20 || p.x > width + 20) {
-                        particles[i] = createParticle('cyan', false);
-                        continue;
-                    }
+                if (p.y < -12 || p.x < -16 || p.x > width + 16) {
+                    particles[i] = createParticle(p.kind, false);
+                    continue;
                 }
             }
 
-            let fade = 1;
-            if (p.kind === 'amber') {
-                const railTop = height * 0.66;
-                const span = Math.max(height - railTop, 1);
-                const progress = (p.y - railTop) / span; // 1 біля низу -> 0 у верхній межі шини
-                fade = Math.max(0, Math.min(1, progress * 1.45));
-            } else if (p.y < 80) {
-                fade = Math.max(0, p.y / 80);
-            }
+            const twinkle = 0.65 + 0.35 * Math.sin(timeSec * p.twinkleSpeed + p.phase);
+            const alpha = Math.max(0.02, Math.min(0.24, p.alpha * twinkle));
+            const colorBase = p.kind === 'amber' ? '245, 176, 65' : '56, 224, 245';
 
-            const twinkle = 0.68 + 0.32 * Math.sin(timeSec * p.twinkleSpeed + p.phase);
-            const finalAlpha = Math.max(0.03, Math.min(0.95, p.alpha * twinkle * fade));
-
-            // М'яке голографічне гало
-            const glowRadius = p.size * (p.kind === 'amber' ? 4.4 : 3.8);
-            const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, glowRadius);
-            grad.addColorStop(0, `${p.color}${(finalAlpha * 0.95).toFixed(3)})`);
-            grad.addColorStop(0.38, `${p.color}${(finalAlpha * 0.35).toFixed(3)})`);
-            grad.addColorStop(1, `${p.color}0)`);
-
-            ctx.fillStyle = grad;
+            ctx.fillStyle = `rgba(${colorBase}, ${alpha.toFixed(3)})`;
             ctx.beginPath();
-            ctx.arc(p.x, p.y, glowRadius, 0, Math.PI * 2);
-            ctx.fill();
-
-            // Яскраве ядро частинки
-            ctx.fillStyle = p.kind === 'amber'
-                ? `rgba(255, 244, 200, ${Math.min(1, finalAlpha * 1.15).toFixed(3)})`
-                : `rgba(236, 254, 255, ${Math.min(1, finalAlpha * 1.1).toFixed(3)})`;
-            ctx.beginPath();
-            ctx.arc(p.x, p.y, p.size * 0.58, 0, Math.PI * 2);
+            ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
             ctx.fill();
         }
     }
@@ -192,11 +131,7 @@
     }
 
     function startParticlesLoop() {
-        if (!canvas || !ctx || rafId !== null || document.hidden) return;
-        if (prefersReducedMotion) {
-            drawParticlesFrame(0, false);
-            return;
-        }
+        if (!canvas || !ctx || rafId !== null || document.hidden || prefersReducedMotion) return;
         lastTs = 0;
         rafId = window.requestAnimationFrame(particlesLoop);
     }
@@ -231,7 +166,7 @@
             resizeTimer = window.setTimeout(() => {
                 resizeCanvas();
                 seedParticles();
-            }, 140);
+            }, 160);
         }, { passive: true });
 
         document.addEventListener('visibilitychange', () => {
@@ -244,20 +179,17 @@
     }
 
     // ----------------------------------------------------------------------
-    // 2. CURSOR RADIAL SPOTLIGHT (--mx, --my)
+    // 2. SUBTLE CURSOR SPOTLIGHT (--mx, --my)
     // ----------------------------------------------------------------------
     const SPOTLIGHT_SELECTOR = [
         '.hub-tile',
+        '.kpi-card',
+        '.hud-card',
         '.card',
-        '.telemetry-card',
-        '.status-card',
+        '.touch-zone-card',
         '.floor-metric-card',
         '.floor-card',
-        '.projector-control-card',
-        '.ytmusic-hero-card',
-        '.admin-section',
-        '.touch-tile',
-        '.hud-spotlight'
+        '.touch-tile'
     ].join(', ');
 
     let pendingPointerEvent = null;
@@ -279,14 +211,11 @@
             activeSpotlightEl.classList.remove('hud-spot-active');
         }
         activeSpotlightEl = target;
-
         if (!target) return;
 
         const rect = target.getBoundingClientRect();
-        const x = evt.clientX - rect.left;
-        const y = evt.clientY - rect.top;
-        target.style.setProperty('--mx', `${x.toFixed(1)}px`);
-        target.style.setProperty('--my', `${y.toFixed(1)}px`);
+        target.style.setProperty('--mx', `${(evt.clientX - rect.left).toFixed(1)}px`);
+        target.style.setProperty('--my', `${(evt.clientY - rect.top).toFixed(1)}px`);
         target.classList.add('hud-spot-active');
     }
 
@@ -308,36 +237,28 @@
     }
 
     // ----------------------------------------------------------------------
-    // 3. ENERGY RIPPLE PULSE ON INTERACTIVE CONTROLS
+    // 3. SUBTLE TAP/CLICK RIPPLE
     // ----------------------------------------------------------------------
     const RIPPLE_SELECTOR = [
         '.hub-tile',
         '.touch-tile',
-        '.quick-btn',
+        '.touch-zone-card',
+        '.btn-amber-outline',
         '.btn-primary',
-        '.btn-header',
-        '.btn-pill',
-        '.btn-ctrl',
-        '.btn-icon',
-        '.tab-btn',
         '.btn-section-back',
         '.btn-inv-refresh',
         '.btn-inverter-refresh',
-        '.quick-sec-btn',
-        '.mic-hero-btn',
-        '.radio-quick-btn',
-        '.btn-media',
-        '.speaker-choice-btn'
+        '.mic-hero-btn'
     ].join(', ');
 
     const AMBER_RIPPLE_SELECTOR = [
         '.hub-tile-inverter',
         '.inverter-card',
         '.inv-battery-hero',
+        '.btn-amber-outline',
         '.btn-inv-refresh',
         '.btn-inverter-refresh',
-        '.active-light',
-        '.hex-badge-amber'
+        '.touch-zone-amber'
     ].join(', ');
 
     function spawnRipple(target, clientX, clientY) {
@@ -353,7 +274,7 @@
             target.style.overflow = 'hidden';
         }
 
-        const size = Math.max(rect.width, rect.height) * 1.45;
+        const size = Math.max(rect.width, rect.height) * 1.25;
         const x = (clientX ? clientX - rect.left : rect.width / 2) - size / 2;
         const y = (clientY ? clientY - rect.top : rect.height / 2) - size / 2;
 
@@ -371,7 +292,7 @@
             if (ripple.parentNode) {
                 ripple.parentNode.removeChild(ripple);
             }
-        }, 680);
+        }, 580);
     }
 
     function setupRipples() {
@@ -386,7 +307,7 @@
     }
 
     // ----------------------------------------------------------------------
-    // 4. PUBLIC API FOR MICRO-WIDGETS (Equalizer / Radar Pulse)
+    // 4. PUBLIC API (Equalizer, Donut Ring Updater, No-Op Safe Radar)
     // ----------------------------------------------------------------------
     window.SmartGarageHUD = {
         setEqualizerActive(isActive) {
@@ -395,19 +316,27 @@
             });
         },
         pulseRadar() {
-            document.querySelectorAll('.hud-radar').forEach((radar) => {
-                radar.classList.remove('is-pinging');
-                // Примусовий перерахунок стилю для перезапуску анімації
-                void radar.offsetWidth;
-                radar.classList.add('is-pinging');
-                window.setTimeout(() => radar.classList.remove('is-pinging'), 900);
-            });
+            // Збережено для зворотної сумісності без зайвого візуального шуму
+        },
+        updateBatteryDonut(arcEl, valueEl, pct, isLow) {
+            const radius = arcEl ? Number(arcEl.getAttribute('r') || 32) : 32;
+            const circumference = 2 * Math.PI * radius;
+            const hasVal = pct !== null && pct !== undefined && !Number.isNaN(Number(pct));
+            const clamped = hasVal ? Math.max(0, Math.min(100, Number(pct))) : 0;
+
+            if (arcEl) {
+                arcEl.style.strokeDasharray = `${circumference.toFixed(2)}`;
+                const offset = circumference * (1 - clamped / 100);
+                arcEl.style.strokeDashoffset = `${offset.toFixed(2)}`;
+                arcEl.classList.toggle('is-low', Boolean(isLow));
+                arcEl.classList.toggle('is-ok', !isLow);
+            }
+            if (valueEl) {
+                valueEl.textContent = hasVal ? `${Math.round(clamped)}%` : '--%';
+            }
         }
     };
 
-    // ----------------------------------------------------------------------
-    // BOOTSTRAP
-    // ----------------------------------------------------------------------
     function boot() {
         setupParticlesCanvas();
         setupCursorSpotlight();

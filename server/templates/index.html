@@ -3,247 +3,624 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="theme-color" content="#030b10">
-    <title>Smart Garage — AI Control Center</title>
+    <meta name="theme-color" content="#040c12">
+    <title>Smart Garage — Центр керування</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏠</text></svg>">
-    <link rel="stylesheet" href="/static/css/theme.css?v=0.9.0">
-    <link rel="stylesheet" href="/static/css/style.css?v=0.9.0">
+    <link rel="stylesheet" href="/static/css/theme.css?v=1.0.0">
+    <link rel="stylesheet" href="/static/css/style.css?v=1.0.1">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
-    <!-- Багатошарова жива голографічна HUD-сцена -->
+    <!-- Спокійна голографічна інженерна сцена -->
     <div class="hud-backdrop" aria-hidden="true">
-        <div class="hud-nebula"></div>
-        <div class="hud-grid-horizon"></div>
-        <div class="hud-grid-floor">
-            <div class="hud-grid-plane"></div>
-        </div>
-        <svg class="hud-pcb-svg" viewBox="0 0 1600 900" preserveAspectRatio="none">
-            <path class="pcb-trace-cyan" d="M 0 64 L 180 64 L 220 24 L 460 24 L 500 64 L 640 64" />
-            <path class="pcb-pulse-cyan" d="M 0 64 L 180 64 L 220 24 L 460 24 L 500 64 L 640 64" />
-            <path class="pcb-trace-cyan" d="M 1600 72 L 1390 72 L 1345 28 L 1090 28 L 1045 72 L 920 72" />
-            <path class="pcb-pulse-cyan delay-1" d="M 1600 72 L 1390 72 L 1345 28 L 1090 28 L 1045 72 L 920 72" />
-            <path class="pcb-trace-cyan" d="M 0 240 L 68 240 L 102 274 L 102 430 L 66 466 L 0 466" />
-            <path class="pcb-pulse-cyan delay-2" d="M 0 240 L 68 240 L 102 274 L 102 430 L 66 466 L 0 466" />
-            <path class="pcb-trace-cyan" d="M 1600 220 L 1528 220 L 1492 256 L 1492 440 L 1528 476 L 1600 476" />
-            <path class="pcb-pulse-cyan delay-1" d="M 1600 220 L 1528 220 L 1492 256 L 1492 440 L 1528 476 L 1600 476" />
-            <circle class="pcb-node-cyan" cx="180" cy="64" r="3.5" />
-            <circle class="pcb-node-cyan" cx="460" cy="24" r="3.5" />
-            <circle class="pcb-node-cyan" cx="640" cy="64" r="3.5" />
-            <circle class="pcb-node-cyan" cx="1390" cy="72" r="3.5" />
-            <circle class="pcb-node-cyan" cx="1090" cy="28" r="3.5" />
-            <circle class="pcb-node-cyan" cx="920" cy="72" r="3.5" />
-            <circle class="pcb-node-cyan" cx="102" cy="274" r="3" />
-            <circle class="pcb-node-cyan" cx="1492" cy="256" r="3" />
-            <path class="pcb-trace-amber" d="M 0 842 L 240 842 L 278 804 L 540 804 L 580 844 L 820 844" />
-            <path class="pcb-pulse-amber" d="M 0 842 L 240 842 L 278 804 L 540 804 L 580 844 L 820 844" />
-            <path class="pcb-trace-amber" d="M 1600 842 L 1360 842 L 1322 804 L 1060 804 L 1020 844 L 780 844" />
-            <path class="pcb-pulse-amber delay-1" d="M 1600 842 L 1360 842 L 1322 804 L 1060 804 L 1020 844 L 780 844" />
-            <path class="pcb-trace-amber" d="M 140 878 L 410 878 L 436 852 L 1164 852 L 1190 878 L 1460 878" />
-            <path class="pcb-pulse-amber delay-1" d="M 140 878 L 410 878 L 436 852 L 1164 852 L 1190 878 L 1460 878" />
-            <circle class="pcb-node-amber" cx="278" cy="804" r="4" />
-            <circle class="pcb-node-amber" cx="540" cy="804" r="4" />
-            <circle class="pcb-node-amber" cx="800" cy="844" r="4.5" />
-            <circle class="pcb-node-amber" cx="1060" cy="804" r="4" />
-            <circle class="pcb-node-amber" cx="1322" cy="804" r="4" />
-        </svg>
+        <div class="hud-grid-bg"></div>
+        <div class="hud-ambient-glow"></div>
         <canvas class="hud-particles-canvas" id="hudParticlesCanvas"></canvas>
     </div>
 
+    <!-- Мобільний оверлей для висувного сайдбару -->
+    <div class="sidebar-overlay" id="sidebarOverlay" aria-hidden="true"></div>
+
     <div class="app-layout">
-        <!-- Sidebar / Navigation & Quick Actions -->
-        <aside class="sidebar">
-            <div class="brand">
-                <div class="brand-icon hex-badge hex-badge-cyan"><span>⚡</span></div>
-                <div class="brand-text">
-                    <h1 class="brand-title">Smart Garage</h1>
-                    <span class="brand-sub">AI Infrastructure</span>
+        <!-- Лівий сайдбар (232px Десктоп · 68px icon-rail Планшет · висувний Мобільний) -->
+        <aside class="sidebar" id="appSidebar" aria-label="Навігація центру керування">
+            <div class="sidebar-top">
+                <div class="brand" id="sidebarBrandTrigger" role="button" tabindex="0" title="Огляд системи">
+                    <div class="brand-icon hex-badge hex-badge-cyan">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+                    </div>
+                    <div class="brand-text">
+                        <h1 class="brand-title">SMART<br>GARAGE</h1>
+                        <span class="brand-sub">CONTROL<br>INFRASTRUCTURE</span>
+                    </div>
                 </div>
-                <div class="hud-radar" title="Голографічний сканер систем" aria-hidden="true">
-                    <div class="hud-radar-crosshair"></div>
-                    <div class="hud-radar-sweep"></div>
-                    <div class="hud-radar-blip"></div>
-                </div>
-            </div>
 
-            <div class="status-card hud-corners">
-                <div class="status-header">
+                <div class="sidebar-status-pill" id="sidebarStatusPill" title="Статус сервера SmartGarage">
                     <span class="status-dot online" id="statusDot"></span>
-                    <span class="status-text" id="statusText">Перевірка зв'язку...</span>
-                </div>
-                <div class="status-details">
-                    <div class="status-row">
-                        <span>Backend:</span>
-                        <span class="badge" id="backendBadge">Flask API</span>
-                    </div>
-                    <div class="status-row">
-                        <span>LLM:</span>
-                        <span class="badge badge-accent" id="llmModelBadge">{{ llm_model or "google/gemini-3-flash-preview" }}</span>
-                    </div>
-                    <div class="status-row">
-                        <span>Проектор:</span>
-                        <span class="badge" id="sidebarProjBadge">Пошук...</span>
-                    </div>
-                    <div class="status-row">
-                        <span>Аудіосистема:</span>
-                        <span class="badge" id="sidebarJblBadge">Пошук...</span>
-                    </div>
+                    <span class="status-text" id="statusText">СИСТЕМА АКТИВНА</span>
                 </div>
             </div>
 
-            <!-- Hardware Telemetry Widget -->
-            <div class="telemetry-card hud-corners">
-                <div class="hud-card-heading">
-                    <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true"><span>🌡️</span></span>
-                    <h3>Датчики та пристрої</h3>
-                </div>
-                <div class="telemetry-grid">
-                    <div class="telemetry-item">
-                        <span class="label">🌡️ 1-й пов (Гараж):</span>
-                        <span class="val-badge active hoverable" id="telTemp" title="Час оновлення">-- °C</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">💧 Вол. 1-й пов:</span>
-                        <span class="val-badge hoverable" id="telHumFloor1" title="Час оновлення">-- %</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">🌡️ 2-й поверх:</span>
-                        <span class="val-badge active hoverable" id="telTempFloor2" title="Час оновлення">-- °C</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">💧 Вол. 2-й пов:</span>
-                        <span class="val-badge active hoverable" id="telHumFloor2" title="Час оновлення">-- %</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">🌡️ Підвал:</span>
-                        <span class="val-badge active hoverable" id="telTempBasement" title="Час оновлення">-- °C</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">💧 Вол. Підвал:</span>
-                        <span class="val-badge active hoverable" id="telHumBasement" title="Час оновлення">-- %</span>
-                    </div>
-                    <div class="telemetry-item" style="display: none;">
-                        <span class="label">🔋 Датчики BLE:</span>
-                        <span class="val-badge" id="telBat">-- %</span>
-                    </div>
-                    <div class="telemetry-item full-width">
-                        <span class="label">💡 Світло:</span>
-                        <span class="val-badge" id="telLight">Очікує реле</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Inverter & Power Widget -->
-            <div class="telemetry-card inverter-card hud-corners hud-corners-amber" id="inverterCard">
-                <div class="inverter-card-header">
-                    <div class="hud-card-heading">
-                        <span class="hex-badge hex-badge-amber hex-badge-sm" aria-hidden="true"><span>⚡</span></span>
-                        <h3>Інвертор та живлення</h3>
-                    </div>
-                    <button type="button" class="btn-inverter-refresh" id="refreshInverterBtn" title="Оновити дані інвертора" aria-label="Оновити дані інвертора">🔄 Оновити</button>
-                </div>
-                <div class="inverter-status-row">
-                    <span class="val-badge" id="invOnlineBadge">Офлайн</span>
-                    <span class="val-badge" id="invGridBadge" title="Стан зовнішньої електромережі 220В">Мережа 220В: --</span>
-                </div>
-                <div class="inverter-battery-block">
-                    <div class="inverter-battery-top">
-                        <span class="label">🔋 АКБ:</span>
-                        <span class="inverter-bat-text" id="invBatText">-- % (-- В)</span>
-                    </div>
-                    <div class="inverter-progress-track" aria-hidden="true">
-                        <div class="inverter-progress-fill" id="invBatBar" style="width: 0%;"></div>
-                    </div>
-                </div>
-                <div class="telemetry-grid inverter-metrics-grid">
-                    <div class="telemetry-item">
-                        <span class="label">☀️ Сонце PV:</span>
-                        <span class="val-badge" id="invPvPower">-- Вт</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">🔌 Навантаження:</span>
-                        <span class="val-badge" id="invLoadPower">-- Вт</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">⚡ Заряд / Розряд:</span>
-                        <span class="val-badge" id="invChargeDischarge">-- Вт</span>
-                    </div>
-                    <div class="telemetry-item">
-                        <span class="label">🌡️ Температура:</span>
-                        <span class="val-badge" id="invTemp">-- °C</span>
-                    </div>
-                </div>
-                <div class="inverter-sub-status" id="invSubStatus">Очікує даних інвертора</div>
-            </div>
-
-            <div class="quick-actions">
-                <h3>Керування гаражем</h3>
-                <div class="action-btn-row">
-                    <button class="quick-btn mini-btn" data-cmd="fan toggle" aria-label="Перемкнути витяжну вентиляцію">
-                        <span class="icon">💨</span> Витяжка
-                    </button>
-                    <button class="quick-btn mini-btn" data-cmd="light toggle" aria-label="Перемкнути головне світло">
-                        <span class="icon">💡</span> Світло
-                    </button>
-                </div>
-                <button class="quick-btn" data-cmd="sensors" aria-label="Показати показники всіх датчиків">
-                    <span class="icon">📊</span> Усі датчики
+            <nav class="sidebar-nav" aria-label="Розділи системи">
+                <div class="nav-group-label">ОСНОВНЕ</div>
+                <button type="button" class="nav-item active" data-nav-tab="overviewTab" title="Огляд системи">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+                    <span class="nav-label">Огляд системи</span>
                 </button>
-                <button class="quick-btn" data-cmd="project status" aria-label="Перевірити статус проектора HY350MAX">
-                    <span class="icon">📽️</span> Проектор HY350MAX
+                <button type="button" class="nav-item" data-nav-tab="overviewTab" data-focus-target="ovLightingCard" title="Освітлення">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+                    <span class="nav-label">Освітлення</span>
                 </button>
-                <button class="quick-btn" data-cmd="project screen" aria-label="Запустити трансляцію екрану на проектор">
-                    <span class="icon">🖥️</span> Трансляція екрану
+                <button type="button" class="nav-item" data-nav-tab="chartsTab" title="Клімат і графіки">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 13 7 13 10 6 14 18 17 11 21 11"/></svg>
+                    <span class="nav-label">Клімат і графіки</span>
                 </button>
-            </div>
+                <button type="button" class="nav-item" data-nav-tab="overviewTab" data-focus-target="inverterCard" title="Інвертор та енергія">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"/></svg>
+                    <span class="nav-label">Інвертор та енергія</span>
+                </button>
 
-
-            <div class="sidebar-footer">
-                <button class="btn-secondary" id="clearBtn" aria-label="Очистити історію консолі">
-                    🗑️ Очистити історію
+                <div class="nav-group-label nav-group-spaced">СЕРВІСИ</div>
+                <button type="button" class="nav-item" data-nav-tab="mediaTab" title="Музика й проектор">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                    <span class="nav-label">Музика й проектор</span>
                 </button>
+                <button type="button" class="nav-item" data-nav-tab="consoleTab" title="AI-помічник">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg>
+                    <span class="nav-label">AI-помічник</span>
+                </button>
+                <button type="button" class="nav-item" data-nav-tab="adminTab" data-focus-target="rfDiagnosticsSection" title="Діагностика">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"/></svg>
+                    <span class="nav-label">Діагностика</span>
+                </button>
+                <button type="button" class="nav-item" data-nav-tab="adminTab" title="Адміністрування">
+                    <svg class="hud-svg-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                    <span class="nav-label">Адміністрування</span>
+                </button>
+            </nav>
+
+            <!-- Нижній блок: ЗВ'ЯЗОК ПРИСТРОЇВ -->
+            <div class="sidebar-bottom">
+                <div class="device-link-card">
+                    <div class="device-link-title">ЗВ'ЯЗОК ПРИСТРОЇВ</div>
+                    <div class="device-link-row">
+                        <span>ESP32 / вузол</span>
+                        <strong id="sbEspStatus">перевірка</strong>
+                    </div>
+                    <div class="device-link-row">
+                        <span>BLE датчики</span>
+                        <strong id="sbBleStatus">-- з 2</strong>
+                    </div>
+                    <div class="device-link-row">
+                        <span>CC1101 · 433 MHz</span>
+                        <strong id="sbRfStatus">--</strong>
+                    </div>
+                    <div class="device-link-row">
+                        <span>Інвертор</span>
+                        <strong id="sbInvStatus">перевірка</strong>
+                    </div>
+                </div>
+
+                <div class="sidebar-identity">
+                    <span class="identity-avatar">YS</span>
+                    <div class="identity-meta">
+                        <span class="identity-name">Гаражний центр керування</span>
+                        <span class="identity-sub">Синхронізація активна</span>
+                    </div>
+                </div>
             </div>
         </aside>
 
-        <!-- Main Content with Tabs -->
+        <!-- Основна робоча область -->
         <main class="main-content">
+            <!-- Верхня панель навігації -->
             <header class="main-header">
+                <div class="mobile-header-brand">
+                    <div class="hex-badge hex-badge-cyan hex-badge-sm">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+                    </div>
+                    <div>
+                        <div class="mobile-brand-title">SMART GARAGE</div>
+                        <div class="mobile-brand-sub">ЦЕНТР КЕРУВАННЯ</div>
+                    </div>
+                </div>
+
                 <div class="header-nav" role="tablist">
-                    <button class="tab-btn active" data-tab="consoleTab" role="tab" aria-selected="true" aria-label="Вкладка: Консоль AI">
-                        <span>💬</span> Консоль AI
+                    <button type="button" class="tab-btn active" data-tab="overviewTab" role="tab" aria-selected="true" aria-label="Вкладка: Огляд">
+                        Огляд
                     </button>
-                    <button class="tab-btn" data-tab="chartsTab" role="tab" aria-selected="false" aria-label="Вкладка: Графіки та Датчики">
-                        <span>📈</span> Графіки та Датчики
+                    <button type="button" class="tab-btn" data-tab="consoleTab" role="tab" aria-selected="false" aria-label="Вкладка: AI-консоль">
+                        AI-консоль
                     </button>
-                    <button class="tab-btn" data-tab="mediaTab" role="tab" aria-selected="false" aria-label="Вкладка: Медіахаб & Проектор">
-                        <span>🎬</span> Медіахаб & Проектор
+                    <button type="button" class="tab-btn" data-tab="chartsTab" role="tab" aria-selected="false" aria-label="Вкладка: Графіки">
+                        Графіки
                     </button>
-                    <button class="tab-btn" data-tab="adminTab" id="adminTabBtn" role="tab" aria-selected="false" aria-label="Вкладка: Адмін-панель">
-                        <span>🔒</span> Адмінка
+                    <button type="button" class="tab-btn" data-tab="mediaTab" role="tab" aria-selected="false" aria-label="Вкладка: Медіа">
+                        Медіа
+                    </button>
+                    <button type="button" class="tab-btn" data-tab="adminTab" id="adminTabBtn" role="tab" aria-selected="false" aria-label="Вкладка: Система">
+                        Система
                     </button>
                 </div>
+
                 <div class="header-actions">
-                    <div class="hud-equalizer" title="Голографічний індикатор ефіру" aria-hidden="true">
-                        <span></span><span></span><span></span><span></span><span></span><span></span>
-                    </div>
-                    <a href="/squad" class="btn-icon btn-icon-hud-cyan" style="text-decoration: none;" title="Відкрити Гаражний Штаб Субботів" aria-label="Відкрити Гаражний Штаб Субботів">
-                        <span>🤖</span>
-                        <span>Штаб ботів</span>
-                    </a>
-                    <a href="/dashboard" class="btn-icon" style="text-decoration: none; color: inherit;" title="Відкрити тач-дашборд 1-го поверху" aria-label="Відкрити тач-дашборд 1-го поверху">
-                        <span>📱</span>
-                        <span>Дашборд 1F</span>
-                    </a>
-                    <button id="ttsToggleBtn" class="btn-icon" title="Озвучення відповідей голосом" aria-label="Озвучення відповідей голосом">
+                    <span class="hud-pill hud-pill-live" id="headerLivePill">
+                        <span class="hud-dot hud-dot-green"></span>
+                        <span>LIVE</span>
+                    </span>
+                    <span class="hud-pill header-clock-pill" id="headerClock">--:--</span>
+                    <button type="button" class="hud-pill hud-pill-btn header-fs-btn" id="headerFullscreenBtn" title="Повний екран" aria-label="Повний екран">
+                        <span class="hud-dot hud-dot-cyan"></span>
+                        <span>ПОВНИЙ ЕКРАН</span>
+                    </button>
+                    <button type="button" id="ttsToggleBtn" class="hud-pill hud-pill-btn" title="Озвучення відповідей голосом" aria-label="Озвучення відповідей голосом">
                         <span id="ttsIcon">🔊</span>
                         <span class="tts-label">Озвучення: Увімк</span>
+                    </button>
+                    <a href="/dashboard" class="hud-pill hud-pill-link" title="Відкрити тач-дашборд 1-го поверху" aria-label="Відкрити тач-дашборд">
+                        <span>Дашборд</span>
+                    </a>
+                    <a href="/squad" class="hud-pill hud-pill-link" title="Відкрити Гаражний Штаб Субботів" aria-label="Відкрити Гаражний Штаб Субботів">
+                        <span>Штаб</span>
+                    </a>
+                    <button type="button" class="mobile-burger-btn" id="mobileMenuBtn" aria-label="Відкрити меню навігації">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
                     </button>
                 </div>
             </header>
 
-            <!-- TAB 1: Console -->
-            <div class="tab-pane active" id="consoleTab">
+            <!-- ================================================================
+                 TAB 0: ОГЛЯД (ЦЕНТР КЕРУВАННЯ — АКТИВНА ЗА ЗАМОВЧУВАННЯМ)
+                 ================================================================ -->
+            <div class="tab-pane active" id="overviewTab">
+                <div class="overview-wrapper">
+                    <!-- Мобільна стрічка статусів (< 768px) -->
+                    <div class="mobile-status-strip">
+                        <span class="hud-pill hud-pill-live"><span class="hud-dot hud-dot-green"></span>СЕРВЕР</span>
+                        <span class="hud-pill" id="mobEspPill"><span class="hud-dot hud-dot-amber" id="mobEspDot"></span><span id="mobEspPillText">ESP32: перевірка</span></span>
+                        <span class="hud-pill" id="mobBlePillText">BLE · --/2</span>
+                        <span class="hud-pill" id="mobRfPillText">CC1101 · --</span>
+                    </div>
+
+                    <!-- Заголовок центру керування -->
+                    <div class="overview-hero-head">
+                        <div>
+                            <div class="overview-eyebrow">SMART GARAGE / COMMAND CENTER</div>
+                            <h2 class="overview-title">Центр керування</h2>
+                            <p class="overview-subtitle">Ключовий стан системи й потрібні дії — на одному екрані.</p>
+                        </div>
+                        <div class="overview-hero-right">
+                            <span class="hud-pill hud-pill-cyan" id="ovLiveSyncPill">
+                                <span class="hud-dot hud-dot-cyan"></span>
+                                <span id="ovLiveSyncText">Синхронізація телеметрії</span>
+                            </span>
+                        </div>
+                    </div>
+
+                    <!-- Ряд 1: 4 KPI-картки -->
+                    <section class="kpi-grid" aria-label="Ключові показники">
+                        <article class="kpi-card" data-jump-tab="chartsTab" role="button" tabindex="0">
+                            <div class="hex-badge hex-badge-cyan">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 13 7 13 10 6 14 18 17 11 21 11"/></svg>
+                            </div>
+                            <div class="kpi-body">
+                                <div class="kpi-label">КЛІМАТ · 2-Й ПОВЕРХ</div>
+                                <div class="kpi-value-row">
+                                    <span class="kpi-value" id="kpiF2Temp">-- °C</span>
+                                    <span class="kpi-sub" id="kpiF2Sub">очікує даних</span>
+                                </div>
+                            </div>
+                        </article>
+
+                        <article class="kpi-card" data-jump-tab="chartsTab" role="button" tabindex="0">
+                            <div class="hex-badge hex-badge-cyan">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+                            </div>
+                            <div class="kpi-body">
+                                <div class="kpi-label">ПІДВАЛ</div>
+                                <div class="kpi-value-row">
+                                    <span class="kpi-value" id="kpiFbTemp">-- °C</span>
+                                    <span class="kpi-sub" id="kpiFbSub">очікує даних</span>
+                                </div>
+                            </div>
+                        </article>
+
+                        <article class="kpi-card" data-focus-target="inverterCard" role="button" tabindex="0">
+                            <div class="hex-badge hex-badge-cyan">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"/></svg>
+                            </div>
+                            <div class="kpi-body">
+                                <div class="kpi-label">ПОТУЖНІСТЬ PV</div>
+                                <div class="kpi-value-row">
+                                    <span class="kpi-value" id="kpiPvVal">-- Вт</span>
+                                    <span class="kpi-sub" id="kpiPvSub">інвертор</span>
+                                </div>
+                            </div>
+                        </article>
+
+                        <article class="kpi-card" data-jump-tab="chartsTab" role="button" tabindex="0">
+                            <div class="hex-badge hex-badge-cyan">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5"/></svg>
+                            </div>
+                            <div class="kpi-body">
+                                <div class="kpi-label">СЕНСОР 1-ГО ПОВЕРХУ</div>
+                                <div class="kpi-value-row">
+                                    <span class="kpi-value kpi-value-sm" id="kpiF1Val">перевірка</span>
+                                    <span class="kpi-sub" id="kpiF1Sub">гараж</span>
+                                </div>
+                            </div>
+                        </article>
+                    </section>
+
+                    <!-- Ряд 2: Карта об'єкта (~63%) + Освітлення й Інвертор (~37%) -->
+                    <section class="overview-main-grid">
+                        <!-- Ліва колонка: Карта об'єкта / активні вузли -->
+                        <article class="hud-card blueprint-card">
+                            <div class="hud-card-head">
+                                <div class="hud-card-title-group">
+                                    <svg class="hud-svg-icon text-cyan" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+                                    <h3 class="hud-card-title">Карта об'єкта</h3>
+                                    <span class="hud-card-slash">/ активні вузли</span>
+                                </div>
+                                <span class="hud-pill hud-pill-live" id="mapTelemetryBadge">
+                                    <span class="hud-dot hud-dot-green" id="mapTelemetryDot"></span>
+                                    <span id="mapTelemetryText">ТЕЛЕМЕТРІЯ</span>
+                                </span>
+                            </div>
+
+                            <div class="garage-blueprint-stage" id="garageBlueprintMain">
+                                <!-- Клікабельні виноски поверхів -->
+                                <button type="button" class="iso-callout iso-callout-f2" id="mapCalloutF2" data-jump-tab="chartsTab" title="Перейти до клімату 2-го поверху">
+                                    <div class="iso-callout-body">
+                                        <span class="iso-callout-title"><span class="hud-dot hud-dot-cyan"></span>2-Й ПОВЕРХ</span>
+                                        <span class="iso-callout-sub" id="mapCalloutF2Sub">температура · датчик BLE</span>
+                                    </div>
+                                </button>
+
+                                <button type="button" class="iso-callout iso-callout-amber iso-callout-fb-main" id="mapCalloutFb" data-jump-tab="chartsTab" title="Перейти до клімату підвалу">
+                                    <div class="iso-callout-body">
+                                        <span class="iso-callout-title"><span class="hud-dot hud-dot-cyan"></span>ПІДВАЛ</span>
+                                        <span class="iso-callout-sub" id="mapCalloutFbSub">клімат і освітлення</span>
+                                    </div>
+                                </button>
+
+                                <button type="button" class="iso-callout iso-callout-f1-main" id="mapCalloutF1" data-jump-tab="chartsTab" title="Перейти до 1-го поверху">
+                                    <div class="iso-callout-body">
+                                        <span class="iso-callout-title">ГАРАЖ · 1F</span>
+                                        <span class="iso-callout-sub is-amber" id="mapCalloutF1Sub">перевірка датчика</span>
+                                    </div>
+                                </button>
+
+                                <!-- 3D-ізометричний SVG-кресленик гаража -->
+                                <svg class="garage-iso-svg" viewBox="0 0 640 310" role="img" aria-label="Інтерактивна 3D-схема гаража по рівнях">
+                                    <defs>
+                                        <linearGradient id="isoWallGradMain" x1="0%" y1="0%" x2="0%" y2="100%">
+                                            <stop offset="0%" stop-color="rgba(56, 224, 245, 0.24)" />
+                                            <stop offset="100%" stop-color="rgba(16, 108, 134, 0.08)" />
+                                        </linearGradient>
+                                        <linearGradient id="isoWallRightGradMain" x1="0%" y1="0%" x2="0%" y2="100%">
+                                            <stop offset="0%" stop-color="rgba(34, 158, 184, 0.20)" />
+                                            <stop offset="100%" stop-color="rgba(9, 64, 84, 0.09)" />
+                                        </linearGradient>
+                                    </defs>
+
+                                    <!-- Базова бурштинова лінія основи -->
+                                    <line class="iso-amber-baseline" x1="62" y1="268" x2="578" y2="268" />
+                                    <line class="iso-amber-baseline" x1="504" y1="258" x2="504" y2="278" />
+
+                                    <!-- Лівий фасад і дах -->
+                                    <polygon class="iso-wall-left" fill="url(#isoWallGradMain)" points="92,132 316,42 316,244 92,244" />
+                                    <!-- Правий фасад і дах -->
+                                    <polygon class="iso-wall-right" fill="url(#isoWallRightGradMain)" points="316,42 548,132 548,244 316,244" />
+
+                                    <!-- Світний контур двосхилого даху -->
+                                    <polyline class="iso-roof-glow" points="92,132 316,42 548,132" />
+
+                                    <!-- Внутрішні архітектурні перегородки та поверхи -->
+                                    <line class="iso-partition" x1="92" y1="132" x2="316" y2="244" />
+                                    <line class="iso-partition" x1="548" y1="132" x2="316" y2="244" />
+                                    <line class="iso-partition" x1="208" y1="86" x2="208" y2="244" />
+                                    <line class="iso-partition" x1="426" y1="86" x2="426" y2="244" />
+                                    <line class="iso-partition" x1="134" y1="115" x2="134" y2="244" />
+                                    <line class="iso-partition" x1="496" y1="112" x2="496" y2="244" />
+
+                                    <!-- Контур внутрішнього приміщення (ліворуч і праворуч) -->
+                                    <polyline class="iso-partition" points="148,244 148,196 176,180 202,196 202,244" />
+                                    <polyline class="iso-partition" points="410,244 410,186 438,168 466,186 466,244" />
+
+                                    <!-- Бурштиновий контур центрального проєму -->
+                                    <polygon class="iso-amber-door" points="292,244 292,190 316,174 340,190 340,244" />
+
+                                    <!-- Пунктирні телеметричні лінії зв'язку вузлів -->
+                                    <polyline class="iso-dash-subtle" points="122,102 184,102 208,128" />
+                                    <polyline class="iso-dash-subtle" points="426,112 496,112 526,136" />
+                                    <line class="iso-dash-line" x1="126" y1="244" x2="208" y2="216" />
+                                    <line class="iso-dash-line" x1="208" y1="216" x2="316" y2="240" />
+                                    <line class="iso-dash-line" x1="316" y1="240" x2="442" y2="196" />
+                                    <line class="iso-dash-line" x1="442" y1="196" x2="538" y2="242" />
+                                    <line class="iso-dash-subtle" x1="168" y1="176" x2="482" y2="176" />
+
+                                    <!-- Пульсуючі вузли телеметрії -->
+                                    <g class="iso-node-group">
+                                        <circle class="iso-node-ring-cyan" cx="208" cy="216" r="11" />
+                                        <circle class="iso-node-core-cyan" cx="208" cy="216" r="5" />
+                                    </g>
+                                    <g class="iso-node-group">
+                                        <circle class="iso-node-ring-cyan" cx="316" cy="240" r="9" />
+                                        <circle class="iso-node-core-cyan" cx="316" cy="240" r="4" />
+                                    </g>
+                                    <g class="iso-node-group">
+                                        <circle class="iso-node-ring-amber" cx="442" cy="196" r="11" />
+                                        <circle class="iso-node-core-amber" cx="442" cy="196" r="5" />
+                                    </g>
+                                </svg>
+                            </div>
+
+                            <div class="blueprint-footer">
+                                <span class="blueprint-footer-line"></span>
+                                <span>Живі дані мають мітку свіжості · натисніть зону для деталей</span>
+                            </div>
+                        </article>
+
+                        <!-- Права колонка: Освітлення + Енергія та інвертор -->
+                        <div class="overview-side-stack">
+                            <!-- Картка Освітлення -->
+                            <article class="hud-card" id="ovLightingCard">
+                                <div class="hud-card-head">
+                                    <div class="hud-card-title-group">
+                                        <svg class="hud-svg-icon text-cyan" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+                                        <h3 class="hud-card-title">Освітлення</h3>
+                                    </div>
+                                    <span class="hud-card-tag-cyan">ШВИДКІ ДІЇ</span>
+                                </div>
+
+                                <div class="lighting-toggles-list">
+                                    <div class="lighting-row">
+                                        <div class="lighting-row-left">
+                                            <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                                            </span>
+                                            <div class="lighting-row-meta">
+                                                <span class="lighting-row-name">Світло · підвал</span>
+                                                <span class="lighting-row-sub" id="ovStatusBasement">Статус: очікує реле</span>
+                                            </div>
+                                        </div>
+                                        <button type="button" class="hud-toggle" id="ovToggleBasement" role="switch" aria-checked="false" aria-label="Перемкнути світло у підвалі">
+                                            <span class="hud-toggle-thumb"></span>
+                                        </button>
+                                    </div>
+
+                                    <div class="lighting-row">
+                                        <div class="lighting-row-left">
+                                            <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+                                            </span>
+                                            <div class="lighting-row-meta">
+                                                <span class="lighting-row-name">Світло · 2-й поверх</span>
+                                                <span class="lighting-row-sub" id="ovStatusFloor2">Статус: очікує реле</span>
+                                            </div>
+                                        </div>
+                                        <button type="button" class="hud-toggle" id="ovToggleFloor2" role="switch" aria-checked="false" aria-label="Перемкнути світло на 2-му поверсі">
+                                            <span class="hud-toggle-thumb"></span>
+                                        </button>
+                                    </div>
+
+                                    <div class="lighting-row">
+                                        <div class="lighting-row-left">
+                                            <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>
+                                            </span>
+                                            <div class="lighting-row-meta">
+                                                <span class="lighting-row-name">Вентиляція</span>
+                                                <span class="lighting-row-sub" id="ovStatusFan">гараж</span>
+                                            </div>
+                                        </div>
+                                        <button type="button" class="hud-toggle" id="ovToggleFan" role="switch" aria-checked="false" aria-label="Перемкнути вентиляцію гаража">
+                                            <span class="hud-toggle-thumb"></span>
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <button type="button" class="btn-amber-outline" id="ovBtnAllLightsOff" aria-label="Вимкнути все освітлення">
+                                    <span>ВИМКНУТИ ВСЕ СВІТЛО</span>
+                                    <span aria-hidden="true">→</span>
+                                </button>
+                            </article>
+
+                            <!-- Картка Енергія та інвертор (#inverterCard) -->
+                            <article class="hud-card hud-card-amber inverter-card" id="inverterCard">
+                                <div class="hud-card-head">
+                                    <div class="hud-card-title-group">
+                                        <svg class="hud-svg-icon text-amber" viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"/></svg>
+                                        <h3 class="hud-card-title">Енергія та інвертор</h3>
+                                    </div>
+                                    <div class="inv-head-actions">
+                                        <span class="val-badge" id="invOnlineBadge">Офлайн</span>
+                                        <button type="button" class="btn-inverter-refresh" id="refreshInverterBtn" title="Оновити дані інвертора" aria-label="Оновити дані інвертора">↻</button>
+                                    </div>
+                                </div>
+
+                                <div class="inv-donut-layout">
+                                    <div class="battery-donut-wrap" aria-label="Заряд акумулятора">
+                                        <svg class="battery-donut-svg" viewBox="0 0 80 80">
+                                            <circle class="battery-donut-track" cx="40" cy="40" r="32" />
+                                            <circle class="battery-donut-arc" id="invDonutArc" cx="40" cy="40" r="32" stroke-dasharray="201.06" stroke-dashoffset="201.06" />
+                                        </svg>
+                                        <span class="battery-donut-val" id="invDonutPct">--%</span>
+                                    </div>
+
+                                    <div class="inv-metrics-2x2">
+                                        <div class="inv-kv">
+                                            <span class="inv-k">АКБ</span>
+                                            <span class="inv-v inverter-bat-text" id="invBatText">-- % (-- В)</span>
+                                        </div>
+                                        <div class="inv-kv">
+                                            <span class="inv-k">PV</span>
+                                            <span class="inv-v" id="invPvPower">-- Вт</span>
+                                        </div>
+                                        <div class="inv-kv">
+                                            <span class="inv-k">Мережа 220 В</span>
+                                            <span class="inv-v" id="invGridBadge">--</span>
+                                        </div>
+                                        <div class="inv-kv">
+                                            <span class="inv-k">Навантаження</span>
+                                            <span class="inv-v" id="invLoadPower">-- Вт</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="battery-linear-track" aria-hidden="true">
+                                    <div class="battery-linear-fill inverter-progress-fill" id="invBatBar" style="width: 0%;"></div>
+                                </div>
+
+                                <div class="inv-extra-foot">
+                                    <span id="invChargeDischarge">-- Вт</span>
+                                    <span id="invTemp">-- °C</span>
+                                    <span class="inv-sub-right" id="invSubStatus">Очікує даних інвертора</span>
+                                </div>
+                            </article>
+                        </div>
+                    </section>
+
+                    <!-- Ряд 3: 3 нижні модульні картки (Клімат · Медіа зараз · AI-помічник) -->
+                    <section class="overview-bottom-grid">
+                        <!-- 1. Клімат по рівнях -->
+                        <article class="hud-card">
+                            <div class="hud-card-head">
+                                <div class="hud-card-title-group">
+                                    <svg class="hud-svg-icon text-cyan" viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 13 7 13 10 6 14 18 17 11 21 11"/></svg>
+                                    <h3 class="hud-card-title">Клімат по рівнях</h3>
+                                </div>
+                                <button type="button" class="hud-text-link" data-jump-tab="chartsTab">відкриває графіки</button>
+                            </div>
+
+                            <div class="climate-levels-3col">
+                                <div class="climate-mini-box" data-jump-tab="chartsTab" role="button" tabindex="0">
+                                    <span class="climate-mini-title">1-Й ПОВЕРХ</span>
+                                    <span class="climate-mini-val" id="ovClimF1Val">— °C</span>
+                                    <span class="climate-mini-sub" id="ovClimF1Sub">перевірка</span>
+                                </div>
+                                <div class="climate-mini-box" data-jump-tab="chartsTab" role="button" tabindex="0">
+                                    <span class="climate-mini-title">2-Й ПОВЕРХ</span>
+                                    <span class="climate-mini-val" id="ovClimF2Val">-- °C</span>
+                                    <span class="climate-mini-sub" id="ovClimF2Sub">BLE</span>
+                                </div>
+                                <div class="climate-mini-box" data-jump-tab="chartsTab" role="button" tabindex="0">
+                                    <span class="climate-mini-title">ПІДВАЛ</span>
+                                    <span class="climate-mini-val" id="ovClimFbVal">-- °C</span>
+                                    <span class="climate-mini-sub" id="ovClimFbSub">BLE</span>
+                                </div>
+                            </div>
+
+                            <div class="climate-level-bars" aria-hidden="true">
+                                <span style="height: 7px;"></span>
+                                <span style="height: 11px;"></span>
+                                <span style="height: 9px;"></span>
+                                <span style="height: 13px;"></span>
+                                <span style="height: 12px;"></span>
+                                <span style="height: 16px;"></span>
+                                <span style="height: 14px;"></span>
+                                <span style="height: 18px;"></span>
+                                <span style="height: 16px;"></span>
+                                <span style="height: 20px;"></span>
+                            </div>
+                        </article>
+
+                        <!-- 2. Медіа зараз -->
+                        <article class="hud-card">
+                            <div class="hud-card-head">
+                                <div class="hud-card-title-group">
+                                    <svg class="hud-svg-icon text-cyan" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                                    <h3 class="hud-card-title">Медіа зараз</h3>
+                                </div>
+                                <button type="button" class="hud-pill hud-pill-btn" id="ovSpeakerPill" title="Перемкнути активну колонку (JX-BT / JBL Clip 5)">
+                                    <span class="hud-dot hud-dot-amber" id="ovSpeakerDot"></span>
+                                    <span id="ovSpeakerName">JX-BT</span>
+                                </button>
+                            </div>
+
+                            <div class="media-now-box">
+                                <div class="icon-box">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+                                </div>
+                                <div class="media-now-meta">
+                                    <div class="media-now-track" id="ovMediaTrack">Немає активного відтворення</div>
+                                    <div class="media-now-sub" id="ovMediaSub">JX-BT · JBL Clip 5 · радіо · проектор</div>
+                                </div>
+                                <button type="button" class="btn-circle-cyan" id="ovMediaPlayBtn" title="Пауза / Грати" aria-label="Пауза або продовжити відтворення">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="8 5 19 12 8 19 8 5" fill="currentColor" stroke="none"/></svg>
+                                </button>
+                            </div>
+
+                            <button type="button" class="hud-text-link media-more-link" data-jump-tab="mediaTab">
+                                Плейлисти й радіостанції — у розділі «Медіа»
+                            </button>
+                        </article>
+
+                        <!-- 3. AI-помічник -->
+                        <article class="hud-card">
+                            <div class="hud-card-head">
+                                <div class="hud-card-title-group">
+                                    <svg class="hud-svg-icon text-cyan" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg>
+                                    <h3 class="hud-card-title">AI-помічник</h3>
+                                </div>
+                                <span class="hud-pill hud-pill-live" id="ovAiStatusPill">
+                                    <span class="hud-dot hud-dot-green"></span>
+                                    <span>ГОТОВИЙ</span>
+                                </span>
+                            </div>
+
+                            <button type="button" class="ai-voice-prompt-box" id="ovAiVoiceTrigger" title="Перейти до голосової AI-консолі">
+                                <span class="icon-box">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="8" y1="22" x2="16" y2="22"/></svg>
+                                </span>
+                                <span class="ai-voice-meta">
+                                    <span class="ai-voice-title">Голос або команда</span>
+                                    <span class="ai-voice-sub">Український TTS · контекст діалогу</span>
+                                </span>
+                            </button>
+
+                            <form class="ov-command-form" id="ovCommandForm">
+                                <input type="text" id="ovCommandInput" class="ov-command-input" placeholder="Введіть команду для гаража..." autocomplete="off" aria-label="Швидка команда для AI-помічника">
+                                <button type="submit" id="ovCommandSubmit" class="btn-ov-send">НАДІСЛАТИ</button>
+                            </form>
+                        </article>
+                    </section>
+
+                    <!-- Нижня стрічка подій та присутності (#presenceCard) -->
+                    <section class="events-strip" id="presenceCard" aria-label="Останні події та присутність">
+                        <div class="events-strip-left">
+                            <span class="events-tag">ОСТАННІ ПОДІЇ</span>
+                            <span class="events-sep">|</span>
+                            <span class="events-item" id="ovPresenceSummary"><strong>Присутність</strong> — перевірка BLE</span>
+                            <span class="events-sep">|</span>
+                            <span class="events-item" id="ovEventsText"><strong>Телеметрія</strong> — синхронізація вузлів</span>
+                        </div>
+                        <button type="button" class="hud-text-link" data-jump-tab="adminTab">Журнал і присутність →</button>
+                    </section>
+                </div>
+            </div>
+
+            <!-- ================================================================
+                 TAB 1: AI-КОНСОЛЬ (#consoleTab)
+                 ================================================================ -->
+            <div class="tab-pane" id="consoleTab">
                 <div class="console-wrapper">
+                    <div class="console-toolbar">
+                        <div class="console-toolbar-meta">
+                            <span class="hud-pill hud-pill-cyan" id="llmModelBadge">{{ llm_model or "google/gemini-3-flash-preview" }}</span>
+                            <span class="hud-pill" id="backendBadge">Flask API</span>
+                            <span class="hud-pill" id="sidebarProjBadge">Проектор: --</span>
+                            <span class="hud-pill" id="sidebarJblBadge">Аудіо: --</span>
+                        </div>
+                        <div class="console-toolbar-actions">
+                            <button type="button" class="quick-btn" data-cmd="light toggle" aria-label="Перемкнути головне світло">Світло</button>
+                            <button type="button" class="quick-btn" data-cmd="fan toggle" aria-label="Перемкнути вентиляцію">Витяжка</button>
+                            <button type="button" class="quick-btn" data-cmd="sensors" aria-label="Показати всі датчики">Датчики</button>
+                            <button type="button" class="quick-btn" data-cmd="project status" aria-label="Статус проектора">Проектор</button>
+                            <button type="button" class="btn-secondary btn-sm" id="clearBtn" aria-label="Очистити історію консолі">Очистити</button>
+                        </div>
+                    </div>
 
                     <div id="history" class="history-container">
                         <div class="entry system-entry">
@@ -273,12 +650,11 @@
                         <button type="button" id="voiceBtn" class="btn-voice" title="Голосовий ввід (натисніть і говоріть)" aria-label="Голосовий ввід (натисніть і говоріть)">
                             <span class="mic-icon">🎤</span>
                         </button>
-                        <input 
-                            type="text" 
-                            id="commandInput" 
-                            placeholder="Напишіть або скажіть команду ('увімкни світло', 'яка температура', 'увімкни радіо')..." 
+                        <input
+                            type="text"
+                            id="commandInput"
+                            placeholder="Напишіть або скажіть команду ('увімкни світло', 'яка температура', 'увімкни радіо')..."
                             autocomplete="off"
-                            autofocus
                             aria-label="Введення текстової команди"
                         >
                         <button type="submit" id="executeBtn" class="btn-primary" aria-label="Надіслати команду">
@@ -289,26 +665,36 @@
                 </div>
             </div>
 
-            <!-- TAB 2: Charts & Telemetry -->
+            <!-- ================================================================
+                 TAB 2: ГРАФІКИ ТА ДАТЧИКИ (#chartsTab)
+                 ================================================================ -->
             <div class="tab-pane" id="chartsTab">
                 <div class="charts-wrapper">
+                    <!-- Зведена смужка телеметрії для швидкої перевірки всіх зон -->
+                    <div class="telemetry-summary-bar">
+                        <span class="telemetry-pill">1F: <strong id="telTemp" class="val-badge hoverable">-- °C</strong> / <strong id="telHumFloor1" class="val-badge hoverable">-- %</strong></span>
+                        <span class="telemetry-pill">2F: <strong id="telTempFloor2" class="val-badge hoverable">-- °C</strong> / <strong id="telHumFloor2" class="val-badge hoverable">-- %</strong></span>
+                        <span class="telemetry-pill">Підвал: <strong id="telTempBasement" class="val-badge hoverable">-- °C</strong> / <strong id="telHumBasement" class="val-badge hoverable">-- %</strong></span>
+                        <span class="telemetry-pill">Світло: <strong id="telLight" class="val-badge">Очікує реле</strong></span>
+                        <span class="telemetry-pill" style="display: none;"><strong id="telBat" class="val-badge">-- %</strong></span>
+                    </div>
+
                     <div class="floor-cards-row">
                         <!-- 1-й поверх (Гараж) -->
                         <div class="floor-metric-card" id="floorCard1">
                             <div class="floor-card-top">
                                 <div class="floor-card-title">
-                                    <span class="floor-icon">🏠</span>
                                     <span class="floor-name">1-й поверх (Гараж)</span>
                                 </div>
                                 <span class="floor-badge" id="badgeFloor1">Очікує датчик</span>
                             </div>
                             <div class="floor-values-grid">
                                 <div class="floor-val-item">
-                                    <span class="floor-val-label">🌡️ Температура</span>
+                                    <span class="floor-val-label">Температура</span>
                                     <span class="floor-val-num hoverable" id="chartCardTemp" title="Час оновлення">-- °C</span>
                                 </div>
                                 <div class="floor-val-item">
-                                    <span class="floor-val-label">💧 Вологість</span>
+                                    <span class="floor-val-label">Вологість</span>
                                     <span class="floor-val-num hoverable" id="chartCardHumF1" title="Час оновлення">-- %</span>
                                 </div>
                             </div>
@@ -321,18 +707,17 @@
                         <div class="floor-metric-card" id="floorCard2">
                             <div class="floor-card-top">
                                 <div class="floor-card-title">
-                                    <span class="floor-icon">🏢</span>
                                     <span class="floor-name">2-й поверх</span>
                                 </div>
                                 <span class="floor-badge active" id="badgeFloor2">BLE Онлайн</span>
                             </div>
                             <div class="floor-values-grid">
                                 <div class="floor-val-item">
-                                    <span class="floor-val-label">🌡️ Температура</span>
+                                    <span class="floor-val-label">Температура</span>
                                     <span class="floor-val-num hoverable" id="chartCardTempF2" title="Час оновлення">-- °C</span>
                                 </div>
                                 <div class="floor-val-item">
-                                    <span class="floor-val-label">💧 Вологість</span>
+                                    <span class="floor-val-label">Вологість</span>
                                     <span class="floor-val-num active hoverable" id="chartCardHumF2" title="Час оновлення">-- %</span>
                                 </div>
                             </div>
@@ -345,18 +730,17 @@
                         <div class="floor-metric-card" id="floorCardBasement">
                             <div class="floor-card-top">
                                 <div class="floor-card-title">
-                                    <span class="floor-icon">⚓</span>
                                     <span class="floor-name">Підвал</span>
                                 </div>
                                 <span class="floor-badge active" id="badgeBasement">BLE Онлайн</span>
                             </div>
                             <div class="floor-values-grid">
                                 <div class="floor-val-item">
-                                    <span class="floor-val-label">🌡️ Температура</span>
+                                    <span class="floor-val-label">Температура</span>
                                     <span class="floor-val-num hoverable" id="chartCardTempFB" title="Час оновлення">-- °C</span>
                                 </div>
                                 <div class="floor-val-item">
-                                    <span class="floor-val-label">💧 Вологість</span>
+                                    <span class="floor-val-label">Вологість</span>
                                     <span class="floor-val-num active hoverable" id="chartCardHumFB" title="Час оновлення">-- %</span>
                                 </div>
                             </div>
@@ -368,8 +752,16 @@
 
                     <div class="chart-box">
                         <div class="chart-header">
-                            <h3>📊 Динаміка температури та вологості (Real-time)</h3>
-                            <button class="btn-sm" id="refreshChartBtn" aria-label="Оновити графік динаміки">🔄 Оновити</button>
+                            <h3>Динаміка температури та вологості (Real-time)</h3>
+                            <div class="chart-header-actions">
+                                <div class="chart-floor-tabs" role="tablist" aria-label="Вибір поверху для графіка">
+                                    <button type="button" class="chart-floor-btn active" data-chart-floor="all" aria-selected="true">Усі поверхи</button>
+                                    <button type="button" class="chart-floor-btn" data-chart-floor="floor1" aria-selected="false">1-й поверх</button>
+                                    <button type="button" class="chart-floor-btn" data-chart-floor="basement" aria-selected="false">Підвал</button>
+                                    <button type="button" class="chart-floor-btn" data-chart-floor="floor2" aria-selected="false">2-й поверх</button>
+                                </div>
+                                <button type="button" class="btn-sm" id="refreshChartBtn" aria-label="Оновити графік динаміки">↻ Оновити</button>
+                            </div>
                         </div>
                         <div class="chart-canvas-container">
                             <canvas id="telemetryChart"></canvas>
@@ -378,97 +770,75 @@
                 </div>
             </div>
 
-            <!-- TAB 3: Media Hub & Projector & YouTube Music -->
+            <!-- ================================================================
+                 TAB 3: МЕДІАХАБ & ПРОЕКТОР (#mediaTab)
+                 ================================================================ -->
             <div class="tab-pane" id="mediaTab">
                 <div class="media-wrapper">
                     <!-- Bluetooth Speaker Universal Control Deck -->
-                    <div class="projector-control-card media-speaker-deck" style="border-left: 4px solid var(--accent-cyan, #00f0ff); margin-bottom: 16px; flex-direction: column; align-items: stretch; gap: 12px;">
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+                    <div class="projector-control-card media-speaker-deck">
+                        <div class="media-deck-top">
                             <div class="proj-info">
                                 <div class="proj-badge" id="jblOnlineBadge">● Bluetooth Колонка</div>
                                 <span class="proj-ip" id="jblStatusText">Статус: Очікування</span>
                             </div>
-                            <!-- Speaker Selector Switcher (JX-BT vs JBL Clip 5) -->
-                            <div class="speaker-quick-switch" style="display: flex; gap: 6px;">
+                            <div class="speaker-quick-switch">
                                 <button type="button" class="btn-ctrl active" id="fullSpeakerBtnJxbt" data-floor="floor1" data-mac="" title="JX-BT 1-й поверх" aria-label="Перемкнути на аудіо 1-й поверх JX-BT">
-                                    📻 JX-BT (1-й поверх)
+                                    JX-BT (1-й поверх)
                                 </button>
                                 <button type="button" class="btn-ctrl" id="fullSpeakerBtnJbl" data-floor="garage" data-mac="" title="JBL Clip 5 у гаражі" aria-label="Перемкнути на аудіо Гараж JBL Clip 5">
-                                    🔊 JBL Clip 5 (Гараж)
+                                    JBL Clip 5 (Гараж)
                                 </button>
                             </div>
                         </div>
 
-                        <!-- Current Track & Upcoming Song Card -->
-                        <div class="media-player-trackbox" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; background: rgba(255, 255, 255, 0.03); padding: 12px 16px; border-radius: var(--radius-md); border: 1px solid var(--border-color);">
-                            <!-- Left: Active & Upcoming Song Info -->
-                            <div style="display: flex; flex-direction: column; gap: 6px; min-width: 240px; flex: 1;">
-                                <div style="display: flex; align-items: center; gap: 10px;">
-                                    <span style="font-size: 1.2rem; animation: pulse 2s infinite;">🎵</span>
+                        <div class="media-player-trackbox">
+                            <div class="media-track-info-col">
+                                <div class="media-track-row">
                                     <div class="hud-equalizer" aria-hidden="true">
                                         <span></span><span></span><span></span><span></span><span></span><span></span>
                                     </div>
-                                    <div style="display: flex; flex-direction: column; overflow: hidden;">
-                                        <span style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Зараз відтворюється:</span>
-                                        <span id="fullJblNowPlaying" style="font-size: 14px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 460px;">Немає активного відтворення</span>
+                                    <div class="media-track-texts">
+                                        <span class="media-track-kicker">Зараз відтворюється:</span>
+                                        <span id="fullJblNowPlaying" class="media-track-title">Немає активного відтворення</span>
                                     </div>
                                 </div>
-                                <!-- Upcoming / Next Track Peek -->
-                                <div id="fullJblUpcomingContainer" style="display: none; align-items: center; gap: 8px; margin-left: 28px; background: rgba(0, 240, 255, 0.07); padding: 4px 10px; border-radius: 6px; border: 1px solid rgba(0, 240, 255, 0.2); width: fit-content; max-width: 100%;">
-                                    <span style="font-size: 11px; font-weight: 700; color: var(--accent-cyan); white-space: nowrap;">⏭ Наступна:</span>
-                                    <span id="fullJblUpcomingTrack" style="font-size: 12px; color: #e2e8f0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 380px;">Очікування...</span>
+                                <div id="fullJblUpcomingContainer" class="media-upcoming-pill" style="display: none;">
+                                    <span class="media-upcoming-label">⏭ Наступна:</span>
+                                    <span id="fullJblUpcomingTrack">Очікування...</span>
                                 </div>
                             </div>
 
-                            <!-- Right: Volume Slider -->
-                            <div style="display: flex; align-items: center; gap: 8px; min-width: 150px;">
-                                <span style="font-size: 13px; color: var(--text-muted);">🎚️</span>
-                                <input type="range" min="0" max="100" value="33" id="fullJblVolumeSlider" style="width: 85px; accent-color: var(--accent-cyan); cursor: pointer;" aria-label="Гучність">
-                                <span id="fullJblVolumeVal" style="font-size: 12px; font-weight: 700; color: var(--accent-cyan); min-width: 34px;">33%</span>
+                            <div class="media-volume-wrap">
+                                <span>Гучність</span>
+                                <input type="range" min="0" max="100" value="33" id="fullJblVolumeSlider" aria-label="Гучність">
+                                <span id="fullJblVolumeVal">33%</span>
                             </div>
                         </div>
 
-                        <!-- Timeline & Scrubber Progress Bar -->
-                        <div class="media-timeline-deck" style="background: rgba(255, 255, 255, 0.02); padding: 8px 14px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, 0.05); display: flex; flex-direction: column; gap: 4px;">
-                            <div style="display: flex; align-items: center; gap: 12px;">
-                                <span id="mediaTimeElapsed" style="font-size: 11px; font-weight: 600; color: var(--accent-cyan); min-width: 38px; text-align: right; font-variant-numeric: tabular-nums;">00:00</span>
-                                <div style="position: relative; flex: 1; display: flex; align-items: center; height: 18px;">
-                                    <div id="mediaProgressTrack" style="position: absolute; left: 0; right: 0; height: 6px; background: rgba(255, 255, 255, 0.1); border-radius: 3px; overflow: hidden; pointer-events: none;">
-                                        <div id="mediaProgressBar" style="width: 0%; height: 100%; background: linear-gradient(90deg, var(--accent-cyan, #00f0ff) 0%, #38bdf8 100%); transition: width 0.3s ease;"></div>
-                                    </div>
-                                    <input type="range" min="0" max="100" value="0" step="1" id="mediaTimelineSlider" aria-label="Перемотування треку" style="position: relative; width: 100%; height: 18px; margin: 0; opacity: 0; cursor: pointer; z-index: 2;">
+                        <div class="media-timeline-deck">
+                            <span id="mediaTimeElapsed" class="media-time-lbl">00:00</span>
+                            <div class="media-scrubber-wrap">
+                                <div id="mediaProgressTrack" class="media-progress-track">
+                                    <div id="mediaProgressBar" class="media-progress-bar"></div>
                                 </div>
-                                <span id="mediaTimeDuration" style="font-size: 11px; font-weight: 600; color: var(--text-muted); min-width: 38px; font-variant-numeric: tabular-nums;">--:--</span>
+                                <input type="range" min="0" max="100" value="0" step="1" id="mediaTimelineSlider" aria-label="Перемотування треку">
                             </div>
+                            <span id="mediaTimeDuration" class="media-time-lbl muted">--:--</span>
                         </div>
 
-                        <!-- Playback Action Buttons (Prev, -10s, Pause, Resume, +10s, Next, Stop) -->
-                        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                            <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
-                                <button type="button" class="btn-ctrl" id="jblPrevBtn" title="Попередня пісня" aria-label="Попередній трек" style="font-weight: 600;">
-                                    ⏮ Попередній
-                                </button>
-                                <button type="button" class="btn-ctrl" id="jblRewind10Btn" title="Перемотати назад на 10 секунд" aria-label="Перемотати назад на 10 секунд">
-                                    ⏪ -10с
-                                </button>
-                                <button type="button" class="btn-ctrl" id="jblPauseBtn" aria-label="Пауза відтворення">
-                                    ⏸ Пауза
-                                </button>
-                                <button type="button" class="btn-ctrl" id="jblResumeBtn" aria-label="Продовжити відтворення">
-                                    ▶ Грати
-                                </button>
-                                <button type="button" class="btn-ctrl" id="jblForward10Btn" title="Перемотати вперед на 10 секунд" aria-label="Перемотати вперед на 10 секунд">
-                                    +10с ⏩
-                                </button>
-                                <button type="button" class="btn-ctrl" id="jblNextBtn" title="Наступна пісня" style="color: var(--accent-cyan); border-color: rgba(0, 240, 255, 0.4); font-weight: 600;" aria-label="Наступний трек">
-                                    ⏭ Наступний
-                                </button>
-                                <button type="button" class="btn-ctrl btn-danger-sm" id="jblStopBtn" aria-label="Зупинити відтворення">
-                                    ⏹ Стоп
-                                </button>
+                        <div class="media-actions-row">
+                            <div class="media-playback-group">
+                                <button type="button" class="btn-ctrl" id="jblPrevBtn" aria-label="Попередній трек">⏮ Попередній</button>
+                                <button type="button" class="btn-ctrl" id="jblRewind10Btn" aria-label="Перемотати назад на 10 секунд">⏪ -10с</button>
+                                <button type="button" class="btn-ctrl" id="jblPauseBtn" aria-label="Пауза відтворення">⏸ Пауза</button>
+                                <button type="button" class="btn-ctrl" id="jblResumeBtn" aria-label="Продовжити відтворення">▶ Грати</button>
+                                <button type="button" class="btn-ctrl" id="jblForward10Btn" aria-label="Перемотати вперед на 10 секунд">+10с ⏩</button>
+                                <button type="button" class="btn-ctrl btn-ctrl-cyan" id="jblNextBtn" aria-label="Наступний трек">⏭ Наступний</button>
+                                <button type="button" class="btn-ctrl btn-danger-sm" id="jblStopBtn" aria-label="Зупинити відтворення">⏹ Стоп</button>
                             </div>
 
-                            <button type="button" class="btn-ctrl" id="jblConnectBtn" aria-label="Підключити або відключити аудіоколонку" style="font-size: 11px;">
+                            <button type="button" class="btn-ctrl" id="jblConnectBtn" aria-label="Підключити або відключити аудіоколонку">
                                 🔗 З'єднати
                             </button>
                         </div>
@@ -477,158 +847,123 @@
                     <!-- Media Hub Sub-Tabs Navigation -->
                     <div class="media-subtabs-nav" role="tablist">
                         <button type="button" class="media-subtab-btn active" data-target="mediaSubtabYtmusic" id="btnSubtabYtmusic" role="tab" aria-selected="true" aria-controls="mediaSubtabYtmusic">
-                            <span class="subtab-icon">🎵</span>
                             <span class="subtab-text">YouTube Music</span>
-                            <span class="subtab-pill">Плейлисти & Улюблені</span>
+                            <span class="subtab-pill">Плейлисти</span>
                         </button>
                         <button type="button" class="media-subtab-btn" data-target="mediaSubtabRadio" id="btnSubtabRadio" role="tab" aria-selected="false" aria-controls="mediaSubtabRadio">
-                            <span class="subtab-icon">📻</span>
                             <span class="subtab-text">Інтернет-радіо</span>
                         </button>
                         <button type="button" class="media-subtab-btn" data-target="mediaSubtabProjector" id="btnSubtabProjector" role="tab" aria-selected="false" aria-controls="mediaSubtabProjector">
-                            <span class="subtab-icon">🎬</span>
                             <span class="subtab-text">Проектор & Стріми</span>
                         </button>
                         <button type="button" class="media-subtab-btn" data-target="mediaSubtabGallery" id="btnSubtabGallery" role="tab" aria-selected="false" aria-controls="mediaSubtabGallery">
-                            <span class="subtab-icon">📁</span>
                             <span class="subtab-text">Локальні файли</span>
                         </button>
                     </div>
 
                     <!-- 1. SUB-TAB: YOUTUBE MUSIC -->
                     <div class="media-subtab-pane active" id="mediaSubtabYtmusic" role="tabpanel">
-                        <!-- Hero Card: Liked Music (Улюблені пісні) -->
                         <div class="ytmusic-hero-card">
                             <div class="ytmusic-hero-content">
                                 <div class="ytmusic-hero-badge">
                                     <span class="yt-dot"></span>
-                                    <span>YOUTUBE MUSIC • ФОНОТЕКА</span>
+                                    <span>YOUTUBE MUSIC · ФОНОТЕКА</span>
                                 </div>
-                                <h3 class="ytmusic-hero-title">❤️ Улюблені пісні (Liked Music)</h3>
+                                <h3 class="ytmusic-hero-title">Улюблені пісні (Liked Music)</h3>
                                 <p class="ytmusic-hero-subtitle">
-                                    Ваша персональна добірка збережених пісень з YouTube Music. Миттєвий запуск на вибраній Bluetooth-колонці.
+                                    Персональна добірка збережених пісень з YouTube Music із запуском на вибраній Bluetooth-колонці.
                                 </p>
                                 <div class="ytmusic-hero-actions">
-                                    <button type="button" class="btn-yt-primary" id="btnYtPlayLiked" aria-label="Слухати улюблені пісні">
-                                        <span>▶</span> Слухати улюблені
-                                    </button>
-                                    <button type="button" class="btn-yt-secondary" id="btnYtShuffleLiked" aria-label="Слухати улюблені у випадковому порядку">
-                                        <span>🔀</span> Випадково (Shuffle)
-                                    </button>
-                                    <button type="button" class="btn-yt-outline" id="btnYtBrowseLiked" aria-label="Переглянути список улюблених пісень">
-                                        <span>📋</span> Переглянути треки
-                                    </button>
+                                    <button type="button" class="btn-yt-primary" id="btnYtPlayLiked" aria-label="Слухати улюблені пісні">▶ Слухати улюблені</button>
+                                    <button type="button" class="btn-yt-secondary" id="btnYtShuffleLiked" aria-label="Слухати улюблені у випадковому порядку">🔀 Випадково</button>
+                                    <button type="button" class="btn-yt-outline" id="btnYtBrowseLiked" aria-label="Переглянути список улюблених пісень">📋 Переглянути треки</button>
                                 </div>
                             </div>
                             <div class="ytmusic-hero-stat">
-                                <div class="stat-number" id="ytLikedCountBadge">116+</div>
+                                <div class="stat-number" id="ytLikedCountBadge">--</div>
                                 <div class="stat-label">треків у фонотеці</div>
                             </div>
                         </div>
 
-                        <!-- User Playlists Header -->
                         <div class="yt-section-header">
-                            <div style="display: flex; align-items: center; gap: 8px;">
-                                <h3 style="font-size: 15px; font-weight: 700; color: #fff;">📑 Ваші плейлисти YouTube Music</h3>
-                                <span class="badge" id="ytPlaylistsCountBadge" style="background: rgba(0, 240, 255, 0.1); color: var(--accent-cyan); font-size: 11px; padding: 2px 8px; border-radius: 10px;">0 списків</span>
+                            <div class="yt-section-title-group">
+                                <h3>Ваші плейлисти YouTube Music</h3>
+                                <span class="badge" id="ytPlaylistsCountBadge">0 списків</span>
                             </div>
-                            <div style="display: flex; gap: 8px; align-items: center;">
-                                <input type="text" id="ytPlaylistsSearch" placeholder="🔍 Фільтр плейлистів..." aria-label="Фільтр плейлистів за назвою" style="padding: 6px 12px; font-size: 12px; background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: #fff; outline: none; width: 180px;">
-                                <button type="button" id="btnYtRefreshPlaylists" class="btn-ctrl" title="Оновити список плейлистів з YouTube Music" aria-label="Оновити плейлисти">
-                                    🔄 Оновити
-                                </button>
+                            <div class="yt-section-controls">
+                                <input type="text" id="ytPlaylistsSearch" class="hud-input-sm" placeholder="Фільтр плейлистів..." aria-label="Фільтр плейлистів за назвою">
+                                <button type="button" id="btnYtRefreshPlaylists" class="btn-ctrl" aria-label="Оновити плейлисти">↻ Оновити</button>
                             </div>
                         </div>
 
-                        <!-- Playlists Grid -->
                         <div class="yt-playlists-grid" id="ytPlaylistsContainer">
-                            <div style="grid-column: 1 / -1; font-size: 13px; color: var(--text-muted); padding: 16px; text-align: center;">
-                                ⏳ Завантаження плейлистів YouTube Music...
-                            </div>
+                            <div class="empty-grid-hint">Завантаження плейлистів YouTube Music...</div>
                         </div>
 
-                        <!-- Track Browser Drawer (Expandable / Modal) -->
                         <div class="yt-track-drawer" id="ytTrackViewerCard" style="display: none;">
                             <div class="yt-drawer-header">
-                                <div style="display: flex; align-items: center; gap: 10px;">
-                                    <span style="font-size: 1.2rem;">🎵</span>
-                                    <div>
-                                        <h4 id="ytActivePlaylistTitle" style="font-size: 14px; font-weight: 700; color: #fff; margin: 0;">Назва плейлиста</h4>
-                                        <span id="ytActivePlaylistCount" style="font-size: 11px; color: var(--text-muted);">0 пісень</span>
-                                    </div>
+                                <div>
+                                    <h4 id="ytActivePlaylistTitle">Назва плейлиста</h4>
+                                    <span id="ytActivePlaylistCount" class="text-muted">0 пісень</span>
                                 </div>
-                                <div style="display: flex; gap: 8px; align-items: center;">
-                                    <button type="button" class="btn-ctrl" id="btnYtPlayCurrentAll" aria-label="Відтворити всі треки плейлиста">
-                                        ▶ Відтворити всі
-                                    </button>
-                                    <button type="button" class="btn-ctrl" id="btnYtShuffleCurrentAll" aria-label="Відтворити випадково">
-                                        🔀 Shuffle
-                                    </button>
-                                    <button type="button" class="btn-ctrl btn-danger-sm" id="btnYtCloseTracks" aria-label="Закрити список треків">
-                                        ✕ Закрити
-                                    </button>
+                                <div class="yt-drawer-actions">
+                                    <button type="button" class="btn-ctrl" id="btnYtPlayCurrentAll" aria-label="Відтворити всі треки плейлиста">▶ Відтворити всі</button>
+                                    <button type="button" class="btn-ctrl" id="btnYtShuffleCurrentAll" aria-label="Відтворити випадково">🔀 Shuffle</button>
+                                    <button type="button" class="btn-ctrl btn-danger-sm" id="btnYtCloseTracks" aria-label="Закрити список треків">✕ Закрити</button>
                                 </div>
                             </div>
-                            <!-- Search in Tracks -->
-                            <div style="padding: 10px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.06);">
-                                <input type="text" id="ytTrackSearchInput" placeholder="🔍 Пошук треку або виконавця у цьому плейлисті..." aria-label="Пошук треку у списку" style="width: 100%; padding: 8px 14px; font-size: 13px; background: var(--bg-main); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: #fff; outline: none;">
+                            <div class="yt-drawer-search">
+                                <input type="text" id="ytTrackSearchInput" class="hud-input-sm full-w" placeholder="Пошук треку або виконавця у цьому плейлисті..." aria-label="Пошук треку у списку">
                             </div>
-                            <!-- Tracks Container -->
                             <div class="yt-tracks-list" id="ytTracksListContainer">
-                                <div style="font-size: 12px; color: var(--text-muted); padding: 12px;">Виберіть плейлист для перегляду пісень</div>
+                                <div class="empty-grid-hint">Виберіть плейлист для перегляду пісень</div>
                             </div>
                         </div>
                     </div>
 
                     <!-- 2. SUB-TAB: INTERNET RADIO -->
                     <div class="media-subtab-pane" id="mediaSubtabRadio" role="tabpanel">
-                        <div class="projector-control-card" style="border-left: 4px solid #ff0055; flex-direction: column; align-items: stretch; gap: 12px;">
-                            <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <div class="projector-control-card media-radio-deck">
+                            <div class="media-deck-top">
                                 <div class="proj-info">
-                                    <div class="proj-badge" style="background: rgba(255, 0, 85, 0.15); color: #ff0055;">📻 Інтернет-радіо</div>
+                                    <div class="proj-badge">Інтернет-радіо</div>
                                     <span class="proj-ip" id="fullRadioStatusText">Трансляція інтернет-радіо на колонку</span>
                                 </div>
-                                <span style="font-size: 11px; color: var(--accent-cyan); background: rgba(0, 240, 255, 0.1); padding: 3px 8px; border-radius: 6px;">Radio Browser API</span>
+                                <span class="hud-pill">Radio Browser API</span>
                             </div>
 
-                            <!-- Radio Search -->
-                            <div style="display: flex; gap: 8px;">
-                                <input type="text" id="fullRadioSearchInput" placeholder="🔍 Пошук станції або жанру (рок, хіт, лаундж, jazz...)" aria-label="Пошук радіостанції або жанру" style="flex: 1; padding: 8px 14px; font-size: 13px; background: var(--bg-main); border: 1px solid var(--border-color); border-radius: var(--radius-md); color: var(--text-primary); outline: none;">
-                                <button type="button" id="fullBtnRadioSearch" class="btn-ctrl" style="padding: 0 14px;" aria-label="Знайти станцію">Знайти</button>
-                                <button type="button" id="fullBtnRadioReset" class="btn-ctrl" style="padding: 0 10px;" title="Популярні українські станції" aria-label="Показати популярні українські станції">🇺🇦 Топ</button>
+                            <div class="radio-search-row">
+                                <input type="text" id="fullRadioSearchInput" class="hud-input-sm flex-1" placeholder="Пошук станції або жанру (рок, хіт, лаундж, jazz...)" aria-label="Пошук радіостанції або жанру">
+                                <button type="button" id="fullBtnRadioSearch" class="btn-ctrl" aria-label="Знайти станцію">Знайти</button>
+                                <button type="button" id="fullBtnRadioReset" class="btn-ctrl" title="Популярні українські станції" aria-label="Показати популярні українські станції">Топ UA</button>
                             </div>
 
-                            <!-- Radio Stations Container -->
-                            <div id="fullRadioStationsContainer" style="display: flex; flex-wrap: wrap; gap: 8px; max-height: 280px; overflow-y: auto; padding: 4px 2px;">
-                                <div style="font-size: 12px; color: var(--text-muted);">Завантаження станцій...</div>
+                            <div id="fullRadioStationsContainer" class="radio-stations-wrap">
+                                <div class="empty-grid-hint">Завантаження станцій...</div>
                             </div>
                         </div>
                     </div>
 
                     <!-- 3. SUB-TAB: PROJECTOR & STREAMS -->
                     <div class="media-subtab-pane" id="mediaSubtabProjector" role="tabpanel">
-                        <!-- Projector Control Bar -->
-                        <div class="projector-control-card" style="margin-bottom: 16px;">
+                        <div class="projector-control-card">
                             <div class="proj-info">
                                 <div class="proj-badge" id="projOnlineBadge">● Проектор HY350MAX</div>
                                 <span class="proj-ip" id="projIpText">IP: --</span>
                             </div>
                             <div class="proj-actions">
-                                <button class="btn-ctrl" id="projPauseBtn" aria-label="Пауза відео на проекторі">⏸ Пауза</button>
-                                <button class="btn-ctrl" id="projResumeBtn" aria-label="Продовжити відео на проекторі">▶ Продовжити</button>
-                                <button class="btn-ctrl btn-danger-sm" id="projStopBtn" aria-label="Зупинити відео на проекторі">⏹ Зупинити</button>
-                                <button class="btn-ctrl" id="projMirrorBtn" aria-label="Трансляція екрану на проектор">🖥️ Трансляція екрану</button>
+                                <button type="button" class="btn-ctrl" id="projPauseBtn" aria-label="Пауза відео на проекторі">⏸ Пауза</button>
+                                <button type="button" class="btn-ctrl" id="projResumeBtn" aria-label="Продовжити відео на проекторі">▶ Продовжити</button>
+                                <button type="button" class="btn-ctrl btn-danger-sm" id="projStopBtn" aria-label="Зупинити відео на проекторі">⏹ Зупинити</button>
+                                <button type="button" class="btn-ctrl" id="projMirrorBtn" aria-label="Трансляція екрану на проектор">🖥️ Екран</button>
                             </div>
                         </div>
 
-                        <!-- Online Stream Box -->
                         <div class="stream-box">
-                            <h3>🌐 Онлайн стрімінг (YouTube / Пряме посилання)</h3>
+                            <h3>Онлайн стрімінг (YouTube / Пряме посилання)</h3>
                             <form id="streamForm" class="stream-form">
                                 <input type="text" id="streamInput" placeholder="Введіть назву відео або посилання на YouTube..." aria-label="Посилання на YouTube або назва відео" required>
-                                <button type="submit" class="btn-primary" aria-label="Стрімити на проектор">
-                                    <span>▶ Стрімити на проектор</span>
-                                </button>
+                                <button type="submit" class="btn-primary" aria-label="Стрімити на проектор">▶ Стрімити на проектор</button>
                             </form>
                         </div>
                     </div>
@@ -636,18 +971,18 @@
                     <!-- 4. SUB-TAB: LOCAL GALLERY -->
                     <div class="media-subtab-pane" id="mediaSubtabGallery" role="tabpanel">
                         <div class="media-gallery-section">
-                            <div class="gallery-header" style="flex-wrap: wrap; gap: 10px;">
-                                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                                    <h3>📁 Локальна медіатека (<code>media/</code>)</h3>
-                                    <div class="media-filter-tabs" style="display: flex; gap: 6px;">
-                                        <button class="btn-sm active" id="filterAllMediaBtn" aria-label="Фільтр: Всі файли та стріми">Всі</button>
-                                        <button class="btn-sm" id="filterFilesBtn" aria-label="Фільтр: Лише локальні файли">Файли</button>
-                                        <button class="btn-sm" id="filterStreamsBtn" aria-label="Фільтр: Лише збережені стріми">Стріми</button>
+                            <div class="gallery-header">
+                                <div class="gallery-header-left">
+                                    <h3>Локальна медіатека (<code>media/</code>)</h3>
+                                    <div class="media-filter-tabs">
+                                        <button type="button" class="btn-sm active" id="filterAllMediaBtn" aria-label="Фільтр: Всі файли та стріми">Всі</button>
+                                        <button type="button" class="btn-sm" id="filterFilesBtn" aria-label="Фільтр: Лише локальні файли">Файли</button>
+                                        <button type="button" class="btn-sm" id="filterStreamsBtn" aria-label="Фільтр: Лише збережені стріми">Стріми</button>
                                     </div>
                                 </div>
-                                <div style="display: flex; gap: 8px;">
-                                    <button class="btn-sm btn-danger-sm" id="cleanupStreamsBtn" title="Видалити всі тимчасові кешовані стріми YouTube" aria-label="Видалити всі тимчасові кешовані стріми YouTube">🧹 Очистити стріми</button>
-                                    <button class="btn-sm" id="refreshMediaBtn" aria-label="Оновити список медіа">🔄 Оновити</button>
+                                <div class="gallery-header-right">
+                                    <button type="button" class="btn-sm btn-danger-sm" id="cleanupStreamsBtn" aria-label="Видалити кешовані стріми">Очистити стріми</button>
+                                    <button type="button" class="btn-sm" id="refreshMediaBtn" aria-label="Оновити список медіа">↻ Оновити</button>
                                 </div>
                             </div>
                             <div class="media-grid" id="mediaGrid">
@@ -658,20 +993,19 @@
                 </div>
             </div>
 
-            <!-- TAB 4: Admin & Presence Management (Protected) -->
+            <!-- ================================================================
+                 TAB 4: СИСТЕМА, ДІАГНОСТИКА ТА АДМІНІСТРУВАННЯ (#adminTab)
+                 ================================================================ -->
             <div class="tab-pane" id="adminTab">
                 <div class="admin-wrapper">
-                    <!-- PIN Authentication Screen (disabled in passwordless mode) -->
+                    <!-- PIN Authentication Screen -->
                     <div id="adminAuthSection" class="admin-auth-card" style="display: none;">
                         <div class="admin-auth-icon">🔒</div>
                         <h2>Закрита адмін-частина</h2>
                         <p>Введіть PIN-код адміністратора для доступу до керування присутністю, реєстром приладів та сканером.</p>
                         <form id="adminPinForm" class="admin-pin-form">
                             <input type="password" id="adminPinInput" maxlength="10" placeholder="Введіть PIN..." autocomplete="off" aria-label="PIN-код адміністратора" required>
-                            <button type="submit" class="btn-primary" id="btnAdminLogin" aria-label="Увійти в адмін-частину">
-                                <span>Увійти</span>
-                                <span>🔓</span>
-                            </button>
+                            <button type="submit" class="btn-primary" id="btnAdminLogin" aria-label="Увійти в адмін-частину">Увійти</button>
                         </form>
                         <div id="adminPinError" class="admin-pin-error" style="display: none;">Невірний PIN-код! Спробуйте ще раз.</div>
                     </div>
@@ -680,20 +1014,19 @@
                     <div id="adminContentSection" style="display: block;">
                         <div class="admin-top-bar">
                             <div class="admin-top-info">
-                                <span class="badge badge-accent">🔐 Авторизовано як Адміністратор</span>
+                                <span class="badge badge-accent">Авторизовано як Адміністратор</span>
                                 <span class="admin-top-sub">Керування присутністю, гостями та радіоефіром</span>
                             </div>
-                            <button class="btn-secondary btn-sm" id="adminLogoutBtn" aria-label="Вийти з адмін-частини">
-                                <span>🔒</span> Вийти з адмінки
+                            <button type="button" class="btn-secondary btn-sm" id="adminLogoutBtn" aria-label="Вийти з адмін-частини">
+                                Вийти з адмінки
                             </button>
                         </div>
-
 
                         <!-- 1. LIVE PRESENCE CARDS -->
                         <div class="admin-section">
                             <div class="admin-section-header">
-                                <h3>👥 Поточна присутність біля гаража</h3>
-                                <button class="btn-sm" id="btnRefreshPresence" aria-label="Оновити статус присутності">🔄 Оновити статус</button>
+                                <h3>Поточна присутність біля гаража</h3>
+                                <button type="button" class="btn-sm" id="btnRefreshPresence" aria-label="Оновити статус присутності">↻ Оновити статус</button>
                             </div>
                             <div class="presence-cards-grid" id="presenceCardsGrid">
                                 <div class="admin-placeholder">Завантаження даних присутності...</div>
@@ -703,19 +1036,17 @@
                         <!-- 2. ESP32 BLE SCANNER -->
                         <div class="admin-section">
                             <div class="admin-section-header">
-                                <h3>📡 Апаратне сканування ефіру (ESP32)</h3>
+                                <h3>Апаратне сканування ефіру (ESP32)</h3>
                                 <div class="scan-controls-group">
                                     <select id="scanDurationSelect" class="admin-select" aria-label="Тривалість сканування ефіру">
                                         <option value="10">10 секунд</option>
                                         <option value="15" selected>15 секунд (рекомендовано)</option>
                                         <option value="25">25 секунд (максимальне)</option>
                                     </select>
-                                    <button class="btn-primary btn-sm" id="btnTriggerEspScan" aria-label="Сканувати ефір через ESP32">
-                                        <span>⚡ Сканувати ефір</span>
-                                    </button>
+                                    <button type="button" class="btn-primary btn-sm" id="btnTriggerEspScan" aria-label="Сканувати ефір через ESP32">Сканувати ефір</button>
                                 </div>
                             </div>
-                            <p class="admin-hint">Сканування виявляє тільки нові невідомі пристрої для прив'язки до гостей. Всі наявні датчики клімату, колонки та ваші пристрої вже прив'язані і сюди не потрапляють.</p>
+                            <p class="admin-hint">Сканування виявляє тільки нові невідомі пристрої для прив'язки до гостей. Всі наявні датчики клімату, колонки та ваші пристрої вже прив'язані.</p>
                             <div id="scanStatusIndicator" class="scan-status-indicator" style="display: none;">
                                 <div class="spinner"></div>
                                 <span id="scanStatusMsg">ESP32 сканує ефір... Будь ласка, зачекайте</span>
@@ -724,7 +1055,7 @@
                                 <table class="admin-table" id="scanResultsTable">
                                     <thead>
                                         <tr>
-                                             <th>MAC / RPA</th>
+                                            <th>MAC / RPA</th>
                                             <th>Назва пристрою</th>
                                             <th>Сигнал (RSSI)</th>
                                             <th>Дія</th>
@@ -732,7 +1063,7 @@
                                     </thead>
                                     <tbody id="scanResultsBody">
                                         <tr>
-                                            <td colspan="4" class="text-muted">Натисніть «⚡ Сканувати ефір», щоб запустити пошук пристроїв поруч</td>
+                                            <td colspan="4" class="text-muted">Натисніть «Сканувати ефір», щоб запустити пошук пристроїв поруч</td>
                                         </tr>
                                     </tbody>
                                 </table>
@@ -742,8 +1073,8 @@
                         <!-- 3. ADD GUEST / DEVICE FORM -->
                         <div class="admin-section">
                             <div class="admin-section-header">
-                                <h3 id="formSectionTitle">➕ Додати гостя або новий пристрій</h3>
-                                <button type="button" class="btn-sm" id="btnCancelEdit" style="display: none;">❌ Скасувати редагування</button>
+                                <h3 id="formSectionTitle">Додати гостя або новий пристрій</h3>
+                                <button type="button" class="btn-sm" id="btnCancelEdit" style="display: none;">Скасувати редагування</button>
                             </div>
                             <form id="addDeviceForm" class="admin-form-grid">
                                 <input type="hidden" id="devEditId" value="">
@@ -781,22 +1112,22 @@
                                     <input type="text" id="devBleMac" placeholder="напр., 00:11:22:33:44:xx">
                                 </div>
                                 <div class="form-group full-width">
-                                    <label>🔊 Голосове повідомлення динаміка (якщо Юрія немає в гаражі):</label>
-                                    <input type="text" id="devAbsenceMsg" placeholder="напр., Макс, Юри в гаражі немає, гуляйте собі далі...">
-                                    <small class="admin-hint" style="margin-top: 4px; display: block;">Синтезується українською мовою та промовляється через динамік при появі гостя біля гаража за відсутності власника.</small>
+                                    <label>Голосове повідомлення динаміка (якщо Юрія немає в гаражі):</label>
+                                    <input type="text" id="devAbsenceMsg" placeholder="напр., Макс, Юри в гаражі немає...">
+                                    <small class="admin-hint">Синтезується українською мовою та промовляється через динамік при появі гостя за відсутності власника.</small>
                                 </div>
                                 <div class="form-group">
-                                    <label>💬 Telegram Chat ID гостя (опціонально):</label>
+                                    <label>Telegram Chat ID гостя (опціонально):</label>
                                     <input type="text" id="devTelegramChatId" placeholder="напр., 123456789">
-                                    <small class="admin-hint" style="margin-top: 4px; display: block;">Для прямого сповіщення гостя в Telegram про відсутність Юрія.</small>
+                                    <small class="admin-hint">Для прямого сповіщення гостя в Telegram про відсутність Юрія.</small>
                                 </div>
-                                <div class="form-group" style="display: flex; align-items: center; gap: 10px; margin-top: 20px;">
-                                    <input type="checkbox" id="devNotifyOwner" checked style="width: 20px; height: 20px; cursor: pointer;">
-                                    <label for="devNotifyOwner" style="cursor: pointer; margin-bottom: 0;">🔔 Сповіщати Юрія в Telegram про візит</label>
+                                <div class="form-group checkbox-group">
+                                    <input type="checkbox" id="devNotifyOwner" checked>
+                                    <label for="devNotifyOwner">Сповіщати Юрія в Telegram про візит</label>
                                 </div>
                                 <div class="form-group full-width">
                                     <button type="submit" class="btn-primary" id="btnSaveDevice" aria-label="Зберегти пристрій у базі присутності">
-                                        <span id="btnSaveDeviceText">💾 Зберегти в базі присутності</span>
+                                        <span id="btnSaveDeviceText">Зберегти в базі присутності</span>
                                     </button>
                                 </div>
                             </form>
@@ -805,7 +1136,7 @@
                         <!-- 4. REGISTERED DEVICES REGISTRY -->
                         <div class="admin-section">
                             <div class="admin-section-header">
-                                <h3>📋 Реєстр відомих пристроїв та гостей</h3>
+                                <h3>Реєстр відомих пристроїв та гостей</h3>
                             </div>
                             <div class="admin-table-container">
                                 <table class="admin-table" id="devicesTable">
@@ -830,22 +1161,22 @@
                         <!-- 5. VISITOR LOG & REPORTS -->
                         <div class="admin-section">
                             <div class="admin-section-header">
-                                <h3>📜 Журнал відвідувань та звіт (Access Log)</h3>
-                                <button class="btn-sm" id="btnRefreshLog" aria-label="Оновити журнал відвідувань">🔄 Оновити журнал</button>
+                                <h3>Журнал відвідувань та звіт (Access Log)</h3>
+                                <button type="button" class="btn-sm" id="btnRefreshLog" aria-label="Оновити журнал відвідувань">↻ Оновити журнал</button>
                             </div>
 
-                            <div class="presence-summary-grid" id="presenceSummaryGrid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px;">
-                                <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px;">
-                                    <div style="font-size: 13px; color: var(--text-muted);">👥 Зареєстрованих гостей:</div>
-                                    <div style="font-size: 22px; font-weight: bold; margin-top: 4px;" id="statTotalGuests">0</div>
+                            <div class="presence-summary-grid" id="presenceSummaryGrid">
+                                <div class="stat-card">
+                                    <div class="stat-card-lbl">Зареєстрованих гостей</div>
+                                    <div class="stat-card-val" id="statTotalGuests">0</div>
                                 </div>
-                                <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px;">
-                                    <div style="font-size: 13px; color: var(--text-muted);">🚪 Візитів за сьогодні:</div>
-                                    <div style="font-size: 22px; font-weight: bold; color: var(--accent); margin-top: 4px;" id="statVisitsToday">0</div>
+                                <div class="stat-card">
+                                    <div class="stat-card-lbl">Візитів за сьогодні</div>
+                                    <div class="stat-card-val text-cyan" id="statVisitsToday">0</div>
                                 </div>
-                                <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px;">
-                                    <div style="font-size: 13px; color: var(--text-muted);">🟢 Зараз поруч:</div>
-                                    <div style="font-size: 22px; font-weight: bold; color: var(--success); margin-top: 4px;" id="statPresentNow">0</div>
+                                <div class="stat-card">
+                                    <div class="stat-card-lbl">Зараз поруч</div>
+                                    <div class="stat-card-val text-ok" id="statPresentNow">0</div>
                                 </div>
                             </div>
 
@@ -869,115 +1200,95 @@
                         </div>
 
                         <!-- 6. RF 433 TRANSCEIVER METRICS & LIVE LOG -->
-                        <div class="admin-section">
+                        <div class="admin-section" id="rfDiagnosticsSection">
                             <div class="admin-section-header">
-                                <h3>📡 433 МГц Трансивер (CC1101): Показники та Журнал ефіру</h3>
-                                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                    <button class="btn-sm" id="btnRefreshRfActivity" aria-label="Оновити журнал 433 МГц">🔄 Оновити лог</button>
-                                    <button class="btn-sm" id="btnRfDiag" aria-label="Апаратна діагностика CC1101">🧪 Опитати CC1101</button>
-                                    <button class="btn-sm" id="btnClearRfActivity" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.4);" aria-label="Очистити журнал 433 МГц">🗑️ Очистити журнал</button>
+                                <h3>433 МГц Трансивер (CC1101): Показники та Журнал ефіру</h3>
+                                <div class="admin-btn-group">
+                                    <button type="button" class="btn-sm" id="btnRefreshRfActivity" aria-label="Оновити журнал 433 МГц">↻ Оновити лог</button>
+                                    <button type="button" class="btn-sm" id="btnRfDiag" aria-label="Апаратна діагностика CC1101">Опитати CC1101</button>
+                                    <button type="button" class="btn-sm btn-danger-sm" id="btnClearRfActivity" aria-label="Очистити журнал 433 МГц">Очистити журнал</button>
                                 </div>
                             </div>
 
-                            <!-- CC1101 LIVE HARDWARE & SPECTRUM INSPECTOR -->
-                            <div class="rf-diagnostics-dashboard" style="background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(0, 240, 255, 0.2); border-radius: 10px; padding: 16px; margin-bottom: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.3);">
-                                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 10px;">
-                                    <div style="display: flex; align-items: center; gap: 10px;">
-                                        <span style="font-size: 22px;">📻</span>
-                                        <div>
-                                            <div style="font-size: 15px; font-weight: 700; color: #fff;">Трансивер Texas Instruments CC1101 (433.92 МГц)</div>
-                                            <div style="font-size: 11px; color: var(--text-muted);" id="rfHwSummaryText">Bit-Bang SPI 500 кГц • Пін GDO0: GPIO 7 • Асинхронний OOK</div>
-                                        </div>
+                            <div class="rf-diagnostics-dashboard">
+                                <div class="rf-diag-head">
+                                    <div>
+                                        <div class="rf-diag-title">Трансивер Texas Instruments CC1101 (433.92 МГц)</div>
+                                        <div class="rf-diag-sub" id="rfHwSummaryText">Bit-Bang SPI 500 кГц · Пін GDO0: GPIO 7 · Асинхронний OOK</div>
                                     </div>
-                                    <div style="display: flex; align-items: center; gap: 8px;">
-                                        <span id="rfLivePulseBadge" class="badge" style="background: rgba(34, 197, 94, 0.15); border: 1px solid #22c55e; color: #22c55e; padding: 4px 10px; font-size: 11px; display: flex; align-items: center; gap: 6px;">
-                                            <span style="width: 8px; height: 8px; border-radius: 50%; background: #22c55e; display: inline-block;" id="rfLivePulseDot"></span>
-                                            <span id="rfLivePulseText">Синтезатор у захваті (RX)</span>
-                                        </span>
-                                    </div>
+                                    <span id="rfLivePulseBadge" class="hud-pill hud-pill-live">
+                                        <span class="hud-dot hud-dot-green" id="rfLivePulseDot"></span>
+                                        <span id="rfLivePulseText">Синтезатор у захваті (RX)</span>
+                                    </span>
                                 </div>
 
-                                <!-- Основний грід показників радіомодуля -->
-                                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px;">
-                                    <!-- Стан автомата MARCSTATE -->
-                                    <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 14px;">
-                                        <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Режим ядра (MARCSTATE):</div>
-                                        <div style="font-size: 17px; font-weight: 800; color: var(--success); margin-top: 4px;" id="rfMarcStateBadge">
-                                            <span id="rfMarcStateText">0x0D (RX)</span>
-                                        </div>
-                                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 3px;" id="rfMarcStateDesc">Прийом радіоефіру активний</div>
+                                <div class="rf-diag-grid">
+                                    <div class="stat-card">
+                                        <div class="stat-card-lbl">Режим ядра (MARCSTATE)</div>
+                                        <div class="stat-card-val text-ok" id="rfMarcStateBadge"><span id="rfMarcStateText">0x0D (RX)</span></div>
+                                        <div class="stat-card-sub" id="rfMarcStateDesc">Прийом радіоефіру активний</div>
                                     </div>
-
-                                    <!-- Робоча частота -->
-                                    <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 14px;">
-                                        <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Точна робоча частота:</div>
-                                        <div style="font-size: 18px; font-weight: 800; color: var(--accent); margin-top: 4px;" id="rfExactFreqText">433.920 МГц</div>
-                                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 3px;" id="rfFreqRegsText">FREQ[2..0]: 0x10, 0xB0, 0x71</div>
+                                    <div class="stat-card">
+                                        <div class="stat-card-lbl">Точна робоча частота</div>
+                                        <div class="stat-card-val text-cyan" id="rfExactFreqText">433.920 МГц</div>
+                                        <div class="stat-card-sub" id="rfFreqRegsText">FREQ[2..0]: 0x10, 0xB0, 0x71</div>
                                     </div>
-
-                                    <!-- Модуляція та фільтр -->
-                                    <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 14px;">
-                                        <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Модуляція / Смуга RxBW:</div>
-                                        <div style="font-size: 15px; font-weight: 700; color: #fff; margin-top: 4px;" id="rfModulationText">ASK / OOK (Пульти)</div>
-                                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 3px;" id="rfFilterText">RxBW: 325 кГц • Sync: off</div>
+                                    <div class="stat-card">
+                                        <div class="stat-card-lbl">Модуляція / Смуга RxBW</div>
+                                        <div class="stat-card-val" id="rfModulationText">ASK / OOK (Пульти)</div>
+                                        <div class="stat-card-sub" id="rfFilterText">RxBW: 325 кГц · Sync: off</div>
                                     </div>
-
-                                    <!-- Лічильник фронтів та активність ефіру -->
-                                    <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 14px;">
-                                        <div style="font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Перепадів у ефірі (Edges):</div>
-                                        <div style="font-size: 18px; font-weight: 800; color: #38bdf8; margin-top: 4px; display: flex; align-items: center; justify-content: space-between;">
+                                    <div class="stat-card">
+                                        <div class="stat-card-lbl">Перепадів у ефірі (Edges)</div>
+                                        <div class="stat-card-val text-cyan rf-edge-row">
                                             <span id="rfEdgeCountText">0</span>
-                                            <span id="rfEdgeDeltaBadge" style="font-size: 11px; padding: 2px 6px; border-radius: 4px; background: rgba(56,189,248,0.15); display: none;">+0</span>
+                                            <span id="rfEdgeDeltaBadge" class="rf-delta-badge" style="display: none;">+0</span>
                                         </div>
-                                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 3px;" id="rfGdoLevelText">GDO0 рівень: 0 • RSSI: -- dBm</div>
+                                        <div class="stat-card-sub" id="rfGdoLevelText">GDO0 рівень: 0 · RSSI: -- dBm</div>
                                     </div>
                                 </div>
 
-                                <!-- Блок навчання та останнього перехопленого коду -->
-                                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; background: rgba(0,0,0,0.25); border: 1px solid rgba(255,255,255,0.05); border-radius: 8px; padding: 12px;">
+                                <div class="rf-learn-box">
                                     <div>
-                                        <div style="font-size: 12px; font-weight: 700; color: var(--accent); margin-bottom: 6px;">🎙️ Режим перехоплення коду пульта (RF Learn)</div>
-                                        <div style="font-size: 12px; color: #cbd5e1; margin-bottom: 10px;" id="rfLearnStatusSummary">Режим навчання неактивний. Натисніть кнопку нижче та піднесіть пульт до антени.</div>
-                                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                            <button type="button" class="btn-sm btn-primary" id="btnStartRfLearn120" style="background: #2563eb; color: #fff;">🎙️ Почати навчання (120 с)</button>
-                                            <button type="button" class="btn-sm" id="btnStopRfLearn" style="display: none; background: #dc2626; color: #fff;">🛑 Зупинити навчання</button>
-                                            <button type="button" class="btn-sm" id="btnClearRfCaptured" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.4);" aria-label="Скинути прийняті сигнали">🗑️ Очистити вікно</button>
+                                        <div class="rf-box-title">Режим перехоплення коду пульта (RF Learn)</div>
+                                        <div class="rf-box-desc" id="rfLearnStatusSummary">Режим навчання неактивний. Натисніть кнопку нижче та піднесіть пульт до антени.</div>
+                                        <div class="admin-btn-group">
+                                            <button type="button" class="btn-sm btn-primary" id="btnStartRfLearn120">Почати навчання (120 с)</button>
+                                            <button type="button" class="btn-sm btn-danger-sm" id="btnStopRfLearn" style="display: none;">Зупинити навчання</button>
+                                            <button type="button" class="btn-sm btn-danger-sm" id="btnClearRfCaptured" aria-label="Скинути прийняті сигнали">Очистити вікно</button>
                                         </div>
                                     </div>
-
                                     <div>
-                                        <div style="font-size: 12px; font-weight: 700; color: #22c55e; margin-bottom: 6px;">🎯 Останній перехоплений сигнал пульта</div>
-                                        <div id="rfLastSniffedContainer" style="font-size: 12px; color: var(--text-muted);">
+                                        <div class="rf-box-title text-ok">Останній перехоплений сигнал пульта</div>
+                                        <div id="rfLastSniffedContainer" class="rf-box-desc">
                                             <span>Очікування натискання кнопки на фізичному брелоку...</span>
                                         </div>
                                     </div>
                                 </div>
                             </div>
 
-                            <div class="presence-summary-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px;">
-                                <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px;">
-                                    <div style="font-size: 13px; color: var(--text-muted);">📻 Стан модуля CC1101:</div>
-                                    <div style="font-size: 18px; font-weight: bold; color: var(--success); margin-top: 4px;" id="statRfModuleStatus">🟢 433.92 МГц</div>
-                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;" id="statRfRssi">Сигнал: -- dBm</div>
+                            <div class="presence-summary-grid">
+                                <div class="stat-card">
+                                    <div class="stat-card-lbl">Стан модуля CC1101</div>
+                                    <div class="stat-card-val text-ok" id="statRfModuleStatus">433.92 МГц</div>
+                                    <div class="stat-card-sub" id="statRfRssi">Сигнал: -- dBm</div>
                                 </div>
-                                <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px;">
-                                    <div style="font-size: 13px; color: var(--text-muted);">⬆️ Передано (TX):</div>
-                                    <div style="font-size: 22px; font-weight: bold; color: var(--accent); margin-top: 4px;" id="statRfTxCount">0</div>
-                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;" id="statRfLastTx">Остання: ніколи</div>
+                                <div class="stat-card">
+                                    <div class="stat-card-lbl">Передано (TX)</div>
+                                    <div class="stat-card-val text-cyan" id="statRfTxCount">0</div>
+                                    <div class="stat-card-sub" id="statRfLastTx">Остання: ніколи</div>
                                 </div>
-                                <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px;">
-                                    <div style="font-size: 13px; color: var(--text-muted);">⬇️ Прийнято (RX):</div>
-                                    <div style="font-size: 22px; font-weight: bold; color: var(--success); margin-top: 4px;" id="statRfRxCount">0</div>
-                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;" id="statRfLastRx">Остання: ніколи</div>
+                                <div class="stat-card">
+                                    <div class="stat-card-lbl">Прийнято (RX)</div>
+                                    <div class="stat-card-val text-ok" id="statRfRxCount">0</div>
+                                    <div class="stat-card-sub" id="statRfLastRx">Остання: ніколи</div>
                                 </div>
-                                <div class="stat-card" style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 12px;">
-                                    <div style="font-size: 13px; color: var(--text-muted);">🛡️ Відфільтровано повторів:</div>
-                                    <div style="font-size: 22px; font-weight: bold; margin-top: 4px;" id="statRfDedupCount">0</div>
-                                    <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">Вікно дедуплікації: 0.8с</div>
+                                <div class="stat-card">
+                                    <div class="stat-card-lbl">Відфільтровано повторів</div>
+                                    <div class="stat-card-val" id="statRfDedupCount">0</div>
+                                    <div class="stat-card-sub">Вікно дедуплікації: 0.8с</div>
                                 </div>
                             </div>
-
-                            <p class="admin-hint" style="margin-bottom: 8px;">Журнал у реальному часі фіксує вихідні команди керування реле (TX) та вхідні пакети від пультів/кнопок (RX) із зазначенням зони та статусу дедуплікації.</p>
 
                             <div class="admin-table-container">
                                 <table class="admin-table" id="rfActivityTable">
@@ -1002,74 +1313,62 @@
                         <!-- 7. RADIO RELAYS MANAGEMENT & ZONE MAPPINGS -->
                         <div class="admin-section">
                             <div class="admin-section-header">
-                                <h3>🎛️ Зони керування та Меню прив'язки Радіо Реле (433 МГц)</h3>
-                                <button class="btn-sm" id="btnRefreshRelays" aria-label="Оновити список радіореле">🔄 Оновити реле</button>
+                                <h3>Зони керування та Меню прив'язки Радіо Реле (433 МГц)</h3>
+                                <button type="button" class="btn-sm" id="btnRefreshRelays" aria-label="Оновити список радіореле">↻ Оновити реле</button>
                             </div>
 
-                            <!-- Зони швидкого керування -->
-                            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 20px;">
-                                <!-- Підвал -->
-                                <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px;">
-                                    <div style="font-weight: 700; font-size: 15px; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
-                                        <span>⚓ Підвал</span>
-                                    </div>
-                                    <div style="display: flex; flex-direction: column; gap: 8px;">
-                                        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.2); padding: 8px 10px; border-radius: 6px;">
-                                            <span>💡 Світло підвалу:</span>
-                                            <div style="display: flex; gap: 6px;">
-                                                <button class="btn-sm btn-zone-action" data-zone="basement_light" data-action="on">Увімкнути</button>
-                                                <button class="btn-sm btn-zone-action" data-zone="basement_light" data-action="off">Вимкнути</button>
-                                            </div>
+                            <div class="zone-controls-grid">
+                                <div class="zone-card">
+                                    <div class="zone-card-title">Підвал</div>
+                                    <div class="zone-row">
+                                        <span>Світло підвалу</span>
+                                        <div class="zone-row-btns">
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="basement_light" data-action="on">Увімкнути</button>
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="basement_light" data-action="off">Вимкнути</button>
                                         </div>
-                                        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.2); padding: 8px 10px; border-radius: 6px;">
-                                            <span>💨 Вентиляція:</span>
-                                            <div style="display: flex; gap: 6px;">
-                                                <button class="btn-sm btn-zone-action" data-zone="basement_fan" data-action="on">Увімкнути</button>
-                                                <button class="btn-sm btn-zone-action" data-zone="basement_fan" data-action="off">Вимкнути</button>
-                                            </div>
+                                    </div>
+                                    <div class="zone-row">
+                                        <span>Вентиляція</span>
+                                        <div class="zone-row-btns">
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="basement_fan" data-action="on">Увімкнути</button>
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="basement_fan" data-action="off">Вимкнути</button>
                                         </div>
                                     </div>
                                 </div>
 
-                                <!-- 2-й поверх -->
-                                <div style="background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px;">
-                                    <div style="font-weight: 700; font-size: 15px; margin-bottom: 10px; display: flex; align-items: center; gap: 6px;">
-                                        <span>🏢 2-й поверх</span>
-                                    </div>
-                                    <div style="display: flex; flex-direction: column; gap: 8px;">
-                                        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.2); padding: 8px 10px; border-radius: 6px;">
-                                            <span>🍳 Кімната 1 (Кухня):</span>
-                                            <div style="display: flex; gap: 6px;">
-                                                <button class="btn-sm btn-zone-action" data-zone="floor2_kitchen" data-action="on">Увімкнути</button>
-                                                <button class="btn-sm btn-zone-action" data-zone="floor2_kitchen" data-action="off">Вимкнути</button>
-                                            </div>
+                                <div class="zone-card">
+                                    <div class="zone-card-title">2-й поверх</div>
+                                    <div class="zone-row">
+                                        <span>Кімната 1 (Кухня)</span>
+                                        <div class="zone-row-btns">
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="floor2_kitchen" data-action="on">Увімкнути</button>
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="floor2_kitchen" data-action="off">Вимкнути</button>
                                         </div>
-                                        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.2); padding: 8px 10px; border-radius: 6px;">
-                                            <span>🛋️ Кімната 2 (Вітальня):</span>
-                                            <div style="display: flex; gap: 6px;">
-                                                <button class="btn-sm btn-zone-action" data-zone="floor2_living_room" data-action="on">Увімкнути</button>
-                                                <button class="btn-sm btn-zone-action" data-zone="floor2_living_room" data-action="off">Вимкнути</button>
-                                            </div>
+                                    </div>
+                                    <div class="zone-row">
+                                        <span>Кімната 2 (Вітальня)</span>
+                                        <div class="zone-row-btns">
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="floor2_living_room" data-action="on">Увімкнути</button>
+                                            <button type="button" class="btn-sm btn-zone-action" data-zone="floor2_living_room" data-action="off">Вимкнути</button>
                                         </div>
                                     </div>
                                 </div>
                             </div>
 
-                            <!-- Форма додавання та сполучення реле -->
-                            <div style="background: rgba(255,255,255,0.02); border: 1px solid var(--border-color); border-radius: 8px; padding: 16px; margin-bottom: 20px;">
-                                <h4 style="margin-top: 0; margin-bottom: 12px; font-size: 15px; color: var(--accent);">➕ Додати / Прив'язати нове Радіо Реле</h4>
+                            <div class="relay-form-card">
+                                <h4>Додати / Прив'язати нове Радіо Реле</h4>
                                 <form id="relayConfigForm" class="admin-form-grid">
                                     <input type="hidden" id="relayEditId" value="">
                                     <div class="form-group">
                                         <label>Зона керування:</label>
                                         <select id="relayZoneSelect" class="admin-select" required>
-                                            <option value="basement_light">⚓ Підвал: Світло</option>
-                                            <option value="basement_fan">⚓ Підвал: Вентиляція</option>
-                                            <option value="floor2_kitchen">🏢 2-й поверх: Кімната 1 (Кухня)</option>
-                                            <option value="floor2_living_room">🏢 2-й поверх: Кімната 2 (Вітальня)</option>
-                                            <option value="floor2_light">🏢 2-й поверх: Загальне світло</option>
-                                            <option value="main_light">🏠 1-й поверх (Гараж): Світло</option>
-                                            <option value="main_fan">🏠 1-й поверх (Гараж): Вентиляція</option>
+                                            <option value="basement_light">Підвал: Світло</option>
+                                            <option value="basement_fan">Підвал: Вентиляція</option>
+                                            <option value="floor2_kitchen">2-й поверх: Кімната 1 (Кухня)</option>
+                                            <option value="floor2_living_room">2-й поверх: Кімната 2 (Вітальня)</option>
+                                            <option value="floor2_light">2-й поверх: Загальне світло</option>
+                                            <option value="main_light">1-й поверх (Гараж): Світло</option>
+                                            <option value="main_fan">1-й поверх (Гараж): Вентиляція</option>
                                         </select>
                                     </div>
                                     <div class="form-group">
@@ -1084,21 +1383,20 @@
                                         <label>Код вимкнення (OFF):</label>
                                         <input type="number" id="relayCodeOffInput" placeholder="напр., 15835394" required>
                                     </div>
-                                    <div class="form-group full-width" style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
-                                        <button type="button" class="btn-sm" id="btnGenRelayCodes">🎲 Згенерувати унікальні коди</button>
-                                        <button type="button" class="btn-sm" id="btnPairRelayOn">📡 Сполучення ON (15с)</button>
-                                        <button type="button" class="btn-sm" id="btnPairRelayOff">📡 Сполучення OFF (15с)</button>
-                                        <button type="button" class="btn-sm" id="btnTestRelayOn">⚡ Тест ON</button>
-                                        <button type="button" class="btn-sm" id="btnTestRelayOff">⚡ Тест OFF</button>
-                                        <button type="submit" class="btn-primary btn-sm" id="btnSaveRelay">💾 Зберегти реле</button>
+                                    <div class="form-group full-width admin-btn-group">
+                                        <button type="button" class="btn-sm" id="btnGenRelayCodes">Згенерувати коди</button>
+                                        <button type="button" class="btn-sm" id="btnPairRelayOn">Сполучення ON (15с)</button>
+                                        <button type="button" class="btn-sm" id="btnPairRelayOff">Сполучення OFF (15с)</button>
+                                        <button type="button" class="btn-sm" id="btnTestRelayOn">Тест ON</button>
+                                        <button type="button" class="btn-sm" id="btnTestRelayOff">Тест OFF</button>
+                                        <button type="submit" class="btn-primary btn-sm" id="btnSaveRelay">Зберегти реле</button>
                                     </div>
                                 </form>
-                                <div id="pairStatusIndicator" style="display: none; margin-top: 10px; padding: 10px; background: rgba(0, 160, 255, 0.1); border: 1px solid var(--accent); border-radius: 6px;">
+                                <div id="pairStatusIndicator" class="pair-status-box" style="display: none;">
                                     <span id="pairStatusMsg">Трансляція коду сполучення... Утримуйте кнопку навчання на радіореле!</span>
                                 </div>
                             </div>
 
-                            <!-- Таблиця налаштованих реле -->
                             <div class="admin-table-container">
                                 <table class="admin-table" id="relaysTable">
                                     <thead>
@@ -1117,55 +1415,52 @@
                                 </table>
                             </div>
 
-                            <!-- Підсекція навчання та прив'язки кнопок пульта (RX Mappings) -->
-                            <div style="margin-top: 24px; padding: 14px; background: rgba(255,255,255,0.02); border: 1px solid var(--border-color); border-radius: 8px;">
-                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+                            <div class="relay-mappings-card">
+                                <div class="admin-section-header">
                                     <div>
-                                        <h4 style="margin: 0; font-size: 14px;">🎯 Перехоплення та прив'язка радіокнопок до реле (RX Learn & Mappings)</h4>
-                                        <p class="admin-hint" style="margin: 4px 0 0 0;">Натисніть «Запустити навчання», потім натисніть кнопку на пульті, або прив'яжіть уже перехоплений сигнал до потрібного реле.</p>
+                                        <h4>Перехоплення та прив'язка радіокнопок до реле (RX Learn & Mappings)</h4>
+                                        <p class="admin-hint">Натисніть «Запустити навчання», потім натисніть кнопку на пульті або прив'яжіть уже перехоплений сигнал.</p>
                                     </div>
-                                    <div style="display: flex; gap: 8px;">
-                                        <button class="btn-sm" id="btnRefreshMappings" aria-label="Оновити список прив'язаних кнопок">🔄 Оновити кнопки</button>
-                                        <button class="btn-sm btn-primary" id="btnStartRfLearn">🎯 Запустити навчання (30с)</button>
+                                    <div class="admin-btn-group">
+                                        <button type="button" class="btn-sm" id="btnRefreshMappings" aria-label="Оновити список прив'язаних кнопок">↻ Оновити кнопки</button>
+                                        <button type="button" class="btn-sm btn-primary" id="btnStartRfLearn">Запустити навчання (30с)</button>
                                     </div>
                                 </div>
-                                <div id="rfLearnStatusBox" style="display: none; padding: 8px 12px; background: rgba(140, 0, 200, 0.15); border: 1px solid #a855f7; border-radius: 6px; margin-top: 8px;">
+                                <div id="rfLearnStatusBox" class="pair-status-box" style="display: none;">
                                     <span id="rfLearnStatusText">Режим навчання активний: очікування натискання пульта...</span>
                                 </div>
 
-                                <!-- Форма прив'язки кнопки пульта -->
-                                <div id="mappingFormContainer" style="margin-top: 16px; padding: 14px; background: rgba(0,0,0,0.25); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px;">
-                                    <h5 style="margin: 0 0 10px 0; color: #38bdf8; font-size: 13px;">🔗 Прив'язати кнопку фізичного пульта до реле / зони</h5>
-                                    <form id="rfMappingForm" class="admin-form-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; align-items: flex-end;">
-                                        <div class="form-group" style="margin-bottom: 0;">
-                                            <label style="font-size: 11px;">Код кнопки (DEC або HEX):</label>
-                                            <input type="text" id="mappingCodeInput" placeholder="напр., 3897751 або 0x3B7997" required style="padding: 6px 10px; font-size: 12px;">
+                                <div id="mappingFormContainer" class="mapping-form-card">
+                                    <h5>Прив'язати кнопку фізичного пульта до реле / зони</h5>
+                                    <form id="rfMappingForm" class="admin-form-grid">
+                                        <div class="form-group">
+                                            <label>Код кнопки (DEC або HEX):</label>
+                                            <input type="text" id="mappingCodeInput" placeholder="напр., 3897751 або 0x3B7997" required>
                                         </div>
-                                        <div class="form-group" style="margin-bottom: 0;">
-                                            <label style="font-size: 11px;">Назва кнопки:</label>
-                                            <input type="text" id="mappingNameInput" placeholder="напр., Кнопка 1 пульта" required style="padding: 6px 10px; font-size: 12px;">
+                                        <div class="form-group">
+                                            <label>Назва кнопки:</label>
+                                            <input type="text" id="mappingNameInput" placeholder="напр., Кнопка 1 пульта" required>
                                         </div>
-                                        <div class="form-group" style="margin-bottom: 0;">
-                                            <label style="font-size: 11px;">Керування реле / зоною:</label>
-                                            <select id="mappingZoneSelect" class="admin-select" required style="padding: 6px 10px; font-size: 12px;">
-                                                <option value="basement_light">⚓ Підвал: Світло (OFF)</option>
-                                                <option value="basement_fan">⚓ Підвал: Вентиляція (OFF)</option>
-                                                <option value="floor2_kitchen">🏢 2-й поверх: Кімната 1 (Кухня OFF)</option>
-                                                <option value="floor2_living_room">🏢 2-й поверх: Кімната 2 (Вітальня OFF)</option>
-                                                <option value="floor2_light">🏢 2-й поверх: Загальне світло (OFF)</option>
-                                                <option value="main_light">🏠 1-й поверх (Гараж): Світло (OFF)</option>
-                                                <option value="main_fan">🏠 1-й поверх (Гараж): Вентиляція (OFF)</option>
+                                        <div class="form-group">
+                                            <label>Керування реле / зоною:</label>
+                                            <select id="mappingZoneSelect" class="admin-select" required>
+                                                <option value="basement_light">Підвал: Світло (OFF)</option>
+                                                <option value="basement_fan">Підвал: Вентиляція (OFF)</option>
+                                                <option value="floor2_kitchen">2-й поверх: Кімната 1 (Кухня OFF)</option>
+                                                <option value="floor2_living_room">2-й поверх: Кімната 2 (Вітальня OFF)</option>
+                                                <option value="floor2_light">2-й поверх: Загальне світло (OFF)</option>
+                                                <option value="main_light">1-й поверх (Гараж): Світло (OFF)</option>
+                                                <option value="main_fan">1-й поверх (Гараж): Вентиляція (OFF)</option>
                                             </select>
                                         </div>
-                                        <div class="form-group" style="margin-bottom: 0; display: flex; gap: 6px;">
-                                            <button type="submit" class="btn-primary btn-sm" id="btnSaveMapping" style="height: 35px; white-space: nowrap;">💾 Зберегти прив'язку</button>
+                                        <div class="form-group form-group-end">
+                                            <button type="submit" class="btn-primary btn-sm" id="btnSaveMapping">Зберегти прив'язку</button>
                                         </div>
                                     </form>
                                     <div id="mappingStatusMsg" style="display: none; margin-top: 8px; font-size: 12px;"></div>
                                 </div>
 
-                                <!-- Таблиця зареєстрованих кнопок -->
-                                <div class="admin-table-container" style="margin-top: 14px;">
+                                <div class="admin-table-container">
                                     <table class="admin-table" id="mappingsTable">
                                         <thead>
                                             <tr>
@@ -1190,10 +1485,32 @@
         </main>
     </div>
 
-    <script src="/static/js/api.js?v=0.9.0"></script>
-    <script src="/static/js/app.js?v=0.9.0"></script>
-    <script src="/static/js/hud-fx.js?v=0.9.0"></script>
+    <!-- Мобільна нижня панель навігації (5 вкладок, < 768px) -->
+    <nav class="mobile-bottom-nav" id="mobileBottomNav" aria-label="Мобільна навігація">
+        <button type="button" class="mobile-nav-btn active" data-mob-tab="overviewTab" aria-label="Огляд">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+            <span>Огляд</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mob-tab="chartsTab" aria-label="Клімат">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 13 7 13 10 6 14 18 17 11 21 11"/></svg>
+            <span>Клімат</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mob-tab="overviewTab" data-focus-target="inverterCard" aria-label="Енергія">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="13 2 4 14 11 14 10 22 20 10 13 10 13 2"/></svg>
+            <span>Енергія</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mob-tab="mediaTab" aria-label="Медіа">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+            <span>Медіа</span>
+        </button>
+        <button type="button" class="mobile-nav-btn" data-mob-tab="consoleTab" aria-label="AI">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5"/></svg>
+            <span>AI</span>
+        </button>
+    </nav>
+
+    <script src="/static/js/api.js?v=1.0.0"></script>
+    <script src="/static/js/app.js?v=1.0.1"></script>
+    <script src="/static/js/hud-fx.js?v=1.0.0"></script>
 </body>
 </html>
-
-

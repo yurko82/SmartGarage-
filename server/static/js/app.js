@@ -59,12 +59,10 @@ document.addEventListener('DOMContentLoaded', () => {
     // Sidebar & Telemetry badges
     const telLight = document.getElementById('telLight');
     const telTemp = document.getElementById('telTemp');
-    const telHum = document.getElementById('telHum');
     const telHumFloor1 = document.getElementById('telHumFloor1');
     const telHumFloor2 = document.getElementById('telHumFloor2');
     const telHumBasement = document.getElementById('telHumBasement');
     const telBat = document.getElementById('telBat');
-    const telCar = document.getElementById('telCar');
     const sidebarProjBadge = document.getElementById('sidebarProjBadge');
     const sidebarJblBadge = document.getElementById('sidebarJblBadge');
 
@@ -172,36 +170,154 @@ document.addEventListener('DOMContentLoaded', () => {
         welcomeTime.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     }
 
-    // --- TAB SWITCHING ---
+    // --- TAB SWITCHING & UNIFIED NAVIGATION ---
+    const appSidebar = document.getElementById('appSidebar');
+    const sidebarOverlay = document.getElementById('sidebarOverlay');
+    const mobileMenuBtn = document.getElementById('mobileMenuBtn');
+    const sidebarNavItems = document.querySelectorAll('.nav-item[data-nav-tab]');
+    const mobileNavBtns = document.querySelectorAll('.mobile-nav-btn[data-mob-tab]');
+
+    function closeMobileSidebar() {
+        if (appSidebar) appSidebar.classList.remove('is-open');
+        if (sidebarOverlay) sidebarOverlay.classList.remove('is-open');
+    }
+
+    function activateMainTab(targetTab, focusTargetId = null) {
+        if (!targetTab) return;
+        tabBtns.forEach(b => {
+            const isMatch = b.getAttribute('data-tab') === targetTab;
+            b.classList.toggle('active', isMatch);
+            b.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+        });
+        tabPanes.forEach(p => {
+            p.classList.toggle('active', p.id === targetTab);
+        });
+        sidebarNavItems.forEach(item => {
+            const itemTab = item.getAttribute('data-nav-tab');
+            const itemFocus = item.getAttribute('data-focus-target') || null;
+            const isMatch = focusTargetId
+                ? (itemTab === targetTab && itemFocus === focusTargetId)
+                : (itemTab === targetTab && !itemFocus);
+            item.classList.toggle('active', isMatch);
+        });
+        mobileNavBtns.forEach(btn => {
+            const mTab = btn.getAttribute('data-mob-tab');
+            const mFocus = btn.getAttribute('data-focus-target') || null;
+            const isMatch = focusTargetId
+                ? (mTab === targetTab && mFocus === focusTargetId)
+                : (mTab === targetTab && !mFocus);
+            btn.classList.toggle('active', isMatch);
+        });
+
+        closeMobileSidebar();
+
+        if (targetTab === 'chartsTab') {
+            initOrUpdateChart();
+        } else if (targetTab === 'mediaTab') {
+            loadMediaList();
+            updateProjectorStatus();
+            loadFullRadioStations();
+            loadYTMusicPlaylists();
+            updateSpeakerStatus();
+        } else if (targetTab === 'adminTab') {
+            checkAdminState();
+        }
+
+        if (focusTargetId) {
+            setTimeout(() => {
+                const el = document.getElementById(focusTargetId);
+                if (el) {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }, 60);
+        }
+    }
+
     tabBtns.forEach(btn => {
         btn.addEventListener('click', () => {
-            const targetTab = btn.getAttribute('data-tab');
-            tabBtns.forEach(b => b.classList.remove('active'));
-            tabPanes.forEach(p => p.classList.remove('active'));
-
-            btn.classList.add('active');
-            const targetPane = document.getElementById(targetTab);
-            if (targetPane) {
-                targetPane.classList.add('active');
-            }
-
-            if (targetTab === 'chartsTab') {
-                initOrUpdateChart();
-            } else if (targetTab === 'mediaTab') {
-                loadMediaList();
-                updateProjectorStatus();
-                loadFullRadioStations();
-                loadYTMusicPlaylists();
-                updateSpeakerStatus();
-            } else if (targetTab === 'adminTab') {
-                checkAdminState();
-            }
+            activateMainTab(btn.getAttribute('data-tab'));
         });
     });
 
+    sidebarNavItems.forEach(item => {
+        item.addEventListener('click', () => {
+            activateMainTab(item.getAttribute('data-nav-tab'), item.getAttribute('data-focus-target'));
+        });
+    });
+
+    mobileNavBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+            activateMainTab(btn.getAttribute('data-mob-tab'), btn.getAttribute('data-focus-target'));
+        });
+    });
+
+    document.querySelectorAll('[data-jump-tab]').forEach(el => {
+        el.addEventListener('click', () => {
+            activateMainTab(el.getAttribute('data-jump-tab'), el.getAttribute('data-focus-target'));
+        });
+        if (el.getAttribute('role') === 'button') {
+            el.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    activateMainTab(el.getAttribute('data-jump-tab'), el.getAttribute('data-focus-target'));
+                }
+            });
+        }
+    });
+
+    document.querySelectorAll('[data-focus-target]:not([data-nav-tab]):not([data-mob-tab]):not([data-jump-tab])').forEach(el => {
+        el.addEventListener('click', () => {
+            activateMainTab('overviewTab', el.getAttribute('data-focus-target'));
+        });
+    });
+
+    const sidebarBrandTrigger = document.getElementById('sidebarBrandTrigger');
+    if (sidebarBrandTrigger) {
+        sidebarBrandTrigger.addEventListener('click', () => activateMainTab('overviewTab'));
+    }
+
+    if (mobileMenuBtn) {
+        mobileMenuBtn.addEventListener('click', () => {
+            if (appSidebar) appSidebar.classList.toggle('is-open');
+            if (sidebarOverlay) sidebarOverlay.classList.toggle('is-open');
+        });
+    }
+    if (sidebarOverlay) {
+        sidebarOverlay.addEventListener('click', closeMobileSidebar);
+    }
+
+    // Header Live Clock & Fullscreen Button
+    const headerClock = document.getElementById('headerClock');
+    function updateHeaderClock() {
+        if (!headerClock) return;
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const datePart = now.toLocaleDateString('uk-UA', { day: 'numeric', month: 'long' }).toUpperCase();
+        headerClock.textContent = `${hh}:${mm} · ${datePart}`;
+    }
+    updateHeaderClock();
+    setInterval(updateHeaderClock, 15000);
+
+    const headerFullscreenBtn = document.getElementById('headerFullscreenBtn');
+    if (headerFullscreenBtn) {
+        headerFullscreenBtn.addEventListener('click', () => {
+            if (!document.fullscreenElement) {
+                document.documentElement.requestFullscreen().catch(() => {});
+            } else if (document.exitFullscreen) {
+                document.exitFullscreen().catch(() => {});
+            }
+        });
+    }
+
     if (window.location.hash === '#admin' || window.location.hash === '#adminTab') {
-        const adminBtn = document.getElementById('adminTabBtn');
-        if (adminBtn) adminBtn.click();
+        activateMainTab('adminTab');
+    } else if (window.location.hash === '#console' || window.location.hash === '#consoleTab') {
+        activateMainTab('consoleTab');
+    } else if (window.location.hash === '#charts' || window.location.hash === '#chartsTab') {
+        activateMainTab('chartsTab');
+    } else if (window.location.hash === '#media' || window.location.hash === '#mediaTab') {
+        activateMainTab('mediaTab');
     }
 
     // --- HEALTH CHECK ---
@@ -211,15 +327,15 @@ document.addEventListener('DOMContentLoaded', () => {
             .then(data => {
                 if (data.status === 'ok') {
                     if (statusDot) statusDot.className = 'status-dot online';
-                    if (statusText) statusText.textContent = 'Сервер онлайн';
+                    if (statusText) statusText.textContent = 'СИСТЕМА АКТИВНА';
                 } else {
                     if (statusDot) statusDot.className = 'status-dot offline';
-                    if (statusText) statusText.textContent = 'Збій сервера';
+                    if (statusText) statusText.textContent = 'ЗБІЙ СЕРВЕРА';
                 }
             })
             .catch(() => {
                 if (statusDot) statusDot.className = 'status-dot offline';
-                if (statusText) statusText.textContent = 'Немає зв\'язку';
+                if (statusText) statusText.textContent = 'НЕМАЄ ЗВ\'ЯЗКУ';
             });
     }
 
@@ -236,28 +352,48 @@ document.addEventListener('DOMContentLoaded', () => {
         const chargeDischarge = document.getElementById('invChargeDischarge');
         const invTemp = document.getElementById('invTemp');
         const subStatus = document.getElementById('invSubStatus');
+        const invDonutArc = document.getElementById('invDonutArc');
+        const invDonutPct = document.getElementById('invDonutPct');
+        const kpiPvVal = document.getElementById('kpiPvVal');
+        const kpiPvSub = document.getElementById('kpiPvSub');
+        const sbInvStatus = document.getElementById('sbInvStatus');
         if (!onlineBadge) return;
 
         const isEnabled = !inv || inv.enabled !== false;
         const isOnline = Boolean(inv && inv.online);
 
+        const updateDonut = (pct, isLow) => {
+            if (window.SmartGarageHUD && typeof window.SmartGarageHUD.updateBatteryDonut === 'function') {
+                window.SmartGarageHUD.updateBatteryDonut(invDonutArc, invDonutPct, pct, isLow);
+            } else if (invDonutPct) {
+                invDonutPct.textContent = (pct !== null && pct !== undefined) ? `${Math.round(pct)}%` : '--%';
+            }
+        };
+
         if (!inv || !isEnabled) {
             onlineBadge.textContent = 'Вимкнено';
             onlineBadge.className = 'val-badge';
+            updateDonut(null, false);
+            if (kpiPvVal) kpiPvVal.textContent = '-- Вт';
+            if (kpiPvSub) kpiPvSub.textContent = 'інвертор · вимкнено';
+            if (sbInvStatus) {
+                sbInvStatus.textContent = 'вимкнено';
+                sbInvStatus.className = '';
+            }
             if (gridBadge) {
                 gridBadge.textContent = 'Мережа 220В: --';
-                gridBadge.className = 'val-badge';
+                gridBadge.className = 'inv-v';
             }
             if (batText) batText.textContent = '-- % (-- В)';
             if (batBar) {
                 batBar.style.width = '0%';
-                batBar.className = 'inverter-progress-fill';
+                batBar.className = 'battery-linear-fill inverter-progress-fill';
             }
             if (pvPower) pvPower.textContent = '-- Вт';
             if (loadPower) loadPower.textContent = '-- Вт';
             if (chargeDischarge) {
                 chargeDischarge.textContent = '-- Вт';
-                chargeDischarge.className = 'val-badge';
+                chargeDischarge.className = '';
             }
             if (invTemp) invTemp.textContent = '-- °C';
             if (subStatus) subStatus.textContent = (inv && inv.error) ? inv.error : 'Моніторинг інвертора вимкнено';
@@ -267,20 +403,27 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!isOnline) {
             onlineBadge.textContent = 'Офлайн';
             onlineBadge.className = 'val-badge danger';
+            updateDonut(null, true);
+            if (kpiPvVal) kpiPvVal.textContent = '-- Вт';
+            if (kpiPvSub) kpiPvSub.textContent = 'інвертор · офлайн';
+            if (sbInvStatus) {
+                sbInvStatus.textContent = 'офлайн';
+                sbInvStatus.className = 'is-offline';
+            }
             if (gridBadge) {
-                gridBadge.textContent = 'Мережа 220В: Невідомо';
-                gridBadge.className = 'val-badge';
+                gridBadge.textContent = 'Невідомо';
+                gridBadge.className = 'inv-v';
             }
             if (batText) batText.textContent = '-- % (-- В)';
             if (batBar) {
                 batBar.style.width = '0%';
-                batBar.className = 'inverter-progress-fill';
+                batBar.className = 'battery-linear-fill inverter-progress-fill';
             }
             if (pvPower) pvPower.textContent = '-- Вт';
             if (loadPower) loadPower.textContent = '-- Вт';
             if (chargeDischarge) {
                 chargeDischarge.textContent = '-- Вт';
-                chargeDischarge.className = 'val-badge';
+                chargeDischarge.className = '';
             }
             if (invTemp) invTemp.textContent = '-- °C';
             if (subStatus) subStatus.textContent = inv.error || inv.status_text || 'Немає зв\'язку з інвертором';
@@ -289,30 +432,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
         onlineBadge.textContent = 'Онлайн';
         onlineBadge.className = 'val-badge active';
+        if (sbInvStatus) {
+            sbInvStatus.textContent = 'онлайн';
+            sbInvStatus.className = 'is-online';
+        }
 
         if (gridBadge) {
             if (inv.grid_available) {
                 const gv = (inv.grid_voltage !== null && inv.grid_voltage !== undefined)
-                    ? ` (${Number(inv.grid_voltage).toFixed(1)} В)` : '';
-                gridBadge.textContent = `Мережа 220В: Є${gv}`;
-                gridBadge.className = 'val-badge active';
+                    ? ` · ${Number(inv.grid_voltage).toFixed(0)} В` : '';
+                gridBadge.textContent = `активна${gv}`;
+                gridBadge.className = 'inv-v text-ok';
             } else {
-                gridBadge.textContent = 'Мережа 220В: Відсутня ⚠️';
-                gridBadge.className = 'val-badge danger';
+                gridBadge.textContent = 'відсутня';
+                gridBadge.className = 'inv-v text-amber';
             }
         }
 
         const hasSoc = inv.battery_soc !== null && inv.battery_soc !== undefined;
         const socVal = hasSoc ? Math.max(0, Math.min(100, Number(inv.battery_soc))) : 0;
-        const socStr = hasSoc ? `${Math.round(socVal)}%` : '-- %';
+        const isLowBat = Boolean(hasSoc && (inv.low_battery || socVal <= 20));
+        updateDonut(hasSoc ? socVal : null, isLowBat);
+
         const batVStr = (inv.battery_voltage !== null && inv.battery_voltage !== undefined)
-            ? `${Number(inv.battery_voltage).toFixed(1)} В` : '-- В';
-        if (batText) batText.textContent = `${socStr} (${batVStr})`;
+            ? `${Number(inv.battery_voltage).toFixed(1)} V` : '-- V';
+        if (batText) batText.textContent = batVStr;
         if (batBar) {
             batBar.style.width = hasSoc ? `${socVal}%` : '0%';
-            let barClass = 'inverter-progress-fill';
+            let barClass = 'battery-linear-fill inverter-progress-fill';
             const isDischarging = Number(inv.discharge_power || 0) > 0;
-            if (hasSoc && (inv.low_battery || socVal <= 20)) {
+            if (isLowBat) {
                 barClass += ' low';
             } else if (hasSoc && socVal <= 50) {
                 barClass += ' medium';
@@ -322,21 +471,33 @@ document.addEventListener('DOMContentLoaded', () => {
             batBar.className = barClass;
         }
 
+        const fmtPower = (watts) => {
+            const w = Number(watts || 0);
+            if (Math.abs(w) >= 1000) return `${(w / 1000).toFixed(2)} кВт`;
+            return `${Math.round(w)} Вт`;
+        };
+
         if (pvPower) {
             if (inv.pv1_power !== null && inv.pv1_power !== undefined || inv.pv2_power !== null && inv.pv2_power !== undefined) {
                 const totalPv = Number(inv.pv1_power || 0) + Number(inv.pv2_power || 0);
-                pvPower.textContent = `${totalPv} Вт`;
-                pvPower.className = totalPv > 0 ? 'val-badge active' : 'val-badge';
+                const formattedPv = fmtPower(totalPv);
+                pvPower.textContent = formattedPv;
+                pvPower.className = totalPv > 0 ? 'inv-v text-cyan' : 'inv-v';
                 pvPower.title = `PV1: ${inv.pv1_power ?? 0} Вт, PV2: ${inv.pv2_power ?? 0} Вт`;
+                if (kpiPvVal) kpiPvVal.textContent = formattedPv;
+                if (kpiPvSub) kpiPvSub.textContent = 'інвертор · онлайн';
             } else {
                 pvPower.textContent = '-- Вт';
-                pvPower.className = 'val-badge';
+                pvPower.className = 'inv-v';
+                if (kpiPvVal) kpiPvVal.textContent = '-- Вт';
+                if (kpiPvSub) kpiPvSub.textContent = 'інвертор · онлайн';
             }
         }
 
         if (loadPower) {
-            if (inv.eps_power !== null && inv.eps_power !== undefined) {
-                loadPower.textContent = `${Number(inv.eps_power)} Вт`;
+            const ld = inv.eps_power ?? inv.inv_power;
+            if (ld !== null && ld !== undefined) {
+                loadPower.textContent = fmtPower(ld);
             } else {
                 loadPower.textContent = '-- Вт';
             }
@@ -347,16 +508,16 @@ document.addEventListener('DOMContentLoaded', () => {
             const dchg = Number(inv.discharge_power || 0);
             if (chg > 0) {
                 chargeDischarge.textContent = `+${chg} Вт (заряд)`;
-                chargeDischarge.className = 'val-badge active';
+                chargeDischarge.className = 'text-ok';
             } else if (dchg > 0) {
                 chargeDischarge.textContent = `-${dchg} Вт (розряд)`;
-                chargeDischarge.className = 'val-badge warning';
+                chargeDischarge.className = 'text-amber';
             } else if (inv.charge_power !== null || inv.discharge_power !== null) {
                 chargeDischarge.textContent = '0 Вт';
-                chargeDischarge.className = 'val-badge';
+                chargeDischarge.className = '';
             } else {
                 chargeDischarge.textContent = '-- Вт';
-                chargeDischarge.className = 'val-badge';
+                chargeDischarge.className = '';
             }
         }
 
@@ -520,6 +681,138 @@ document.addEventListener('DOMContentLoaded', () => {
                     renderFloorUi(f2, '2-й поверх', telTempFloor2, telHumFloor2, chartCardTempF2, chartCardHumF2, chartCardSubF2, badgeFloor2, floorCard2);
                     renderFloorUi(fb, 'Підвал', telTempBasement, telHumBasement, chartCardTempFB, chartCardHumFB, chartCardSubFB, badgeBasement, floorCardBasement);
 
+                    // --- OVERVIEW COMMAND CENTER SYNC (Honest Live Data) ---
+                    const formatFloorOverview = (floorObj) => {
+                        const installed = floorObj && floorObj.installed !== false;
+                        const status = floorObj ? (floorObj.status || (floorObj.online ? 'online' : (floorObj.is_stale ? 'stale' : 'offline'))) : 'never_seen';
+                        const isOnline = status === 'online' && floorObj && floorObj.current_temperature !== null && floorObj.current_temperature !== undefined;
+                        const lastT = floorObj ? (floorObj.last_known_temperature ?? floorObj.temperature) : null;
+                        const lastH = floorObj ? (floorObj.last_known_humidity ?? floorObj.humidity) : null;
+                        if (!installed || status === 'not_installed') {
+                            return { temp: '— °C', kpi: 'не встановлено', sub: 'датчик не встановлено', mapSub: 'датчик не встановлено', isAmber: true, isOnline: false };
+                        }
+                        if (isOnline) {
+                            const t = `${Number(floorObj.current_temperature).toFixed(1)}°`;
+                            const h = (floorObj.current_humidity !== null && floorObj.current_humidity !== undefined) ? `вологість ${Math.round(Number(floorObj.current_humidity))}%` : 'свіже';
+                            const hShort = (floorObj.current_humidity !== null && floorObj.current_humidity !== undefined) ? `${Math.round(Number(floorObj.current_humidity))}% · свіже` : 'BLE · свіже';
+                            return { temp: `${Number(floorObj.current_temperature).toFixed(1)} °C`, kpi: t, sub: h, shortSub: hShort, mapSub: `${t} · ${hShort}`, isAmber: false, isOnline: true };
+                        }
+                        if (status === 'stale') {
+                            const t = lastT !== null ? `${Number(lastT).toFixed(1)}°` : '-- °C';
+                            return { temp: lastT !== null ? `${Number(lastT).toFixed(1)} °C` : '-- °C', kpi: t, sub: 'застарілі дані', shortSub: 'BLE · застарілі', mapSub: `${t} · застарілі`, isAmber: true, isOnline: false };
+                        }
+                        if (status === 'offline') {
+                            const t = lastT !== null ? `${Number(lastT).toFixed(1)}°` : '-- °C';
+                            return { temp: lastT !== null ? `${Number(lastT).toFixed(1)} °C` : '-- °C', kpi: t, sub: 'offline', shortSub: 'BLE · offline', mapSub: `${t} · offline`, isAmber: true, isOnline: false };
+                        }
+                        return { temp: '-- °C', kpi: '-- °C', sub: 'очікує даних', shortSub: 'очікує даних', mapSub: 'очікує даних', isAmber: false, isOnline: false };
+                    };
+
+                    const ovF1 = formatFloorOverview(f1);
+                    const ovF2 = formatFloorOverview(f2);
+                    const ovFb = formatFloorOverview(fb);
+
+                    const setEl = (id, text, clsToggleAmber = null) => {
+                        const el = document.getElementById(id);
+                        if (!el) return;
+                        el.textContent = text;
+                        if (clsToggleAmber !== null) {
+                            el.classList.toggle('is-amber', Boolean(clsToggleAmber));
+                        }
+                    };
+
+                    // 4 KPI Cards
+                    setEl('kpiF2Temp', ovF2.kpi, ovF2.isAmber && ovF2.kpi === '-- °C');
+                    setEl('kpiF2Sub', ovF2.sub);
+                    setEl('kpiFbTemp', ovFb.kpi, ovFb.isAmber && ovFb.kpi === '-- °C');
+                    setEl('kpiFbSub', ovFb.shortSub || ovFb.sub);
+                    setEl('kpiF1Val', ovF1.kpi, ovF1.isAmber);
+                    setEl('kpiF1Sub', ovF1.isAmber ? 'немає даних' : (ovF1.shortSub || ovF1.sub));
+
+                    // 3D Garage Blueprint Callouts
+                    setEl('mapCalloutF2Sub', ovF2.mapSub, ovF2.isAmber);
+                    setEl('mapCalloutFbSub', ovFb.mapSub, ovFb.isAmber);
+                    setEl('mapCalloutF1Sub', ovF1.mapSub, ovF1.isAmber);
+
+                    // Climate by Levels Mini Cards
+                    setEl('ovClimF1Val', ovF1.temp);
+                    setEl('ovClimF1Sub', ovF1.shortSub || ovF1.sub, ovF1.isAmber);
+                    setEl('ovClimF2Val', ovF2.temp);
+                    setEl('ovClimF2Sub', ovF2.shortSub || ovF2.sub, ovF2.isAmber);
+                    setEl('ovClimFbVal', ovFb.temp);
+                    setEl('ovClimFbSub', ovFb.shortSub || ovFb.sub, ovFb.isAmber);
+
+                    // Sidebar Device Link & Mobile Pills
+                    const esp = s.esp32 || {};
+                    const espOnline = !!(esp.online !== undefined ? esp.online : (s.online && s.transport !== 'none'));
+                    const sbEsp = document.getElementById('sbEspStatus');
+                    if (sbEsp) {
+                        sbEsp.textContent = espOnline ? 'онлайн' : 'офлайн';
+                        sbEsp.className = espOnline ? 'is-online' : 'is-offline';
+                    }
+                    const bleOnlineCnt = (ovF2.isOnline ? 1 : 0) + (ovFb.isOnline ? 1 : 0);
+                    const sbBle = document.getElementById('sbBleStatus');
+                    if (sbBle) {
+                        sbBle.textContent = `${bleOnlineCnt} з 2`;
+                        sbBle.className = bleOnlineCnt === 2 ? 'is-online' : (bleOnlineCnt === 1 ? 'is-warn' : 'is-offline');
+                    }
+                    const rfData = s.rf || (esp && esp.rf_diagnostics) || {};
+                    const rfMode = rfData.marc_state_name || (espOnline ? 'RX' : '--');
+                    const sbRf = document.getElementById('sbRfStatus');
+                    if (sbRf) {
+                        sbRf.textContent = rfMode;
+                        sbRf.className = rfMode === 'RX' ? 'is-online' : '';
+                    }
+                    const mapDot = document.getElementById('mapTelemetryDot');
+                    const mapTxt = document.getElementById('mapTelemetryText');
+                    if (mapDot) mapDot.className = `hud-dot ${espOnline ? 'hud-dot-green' : 'hud-dot-amber'}`;
+                    if (mapTxt) mapTxt.textContent = espOnline ? 'ТЕЛЕМЕТРІЯ · LIVE' : 'ТЕЛЕМЕТРІЯ · ОФЛАЙН';
+
+                    const mobEspDot = document.getElementById('mobEspDot');
+                    if (mobEspDot) mobEspDot.className = `hud-dot ${espOnline ? 'hud-dot-green' : 'hud-dot-amber'}`;
+                    setEl('mobEspPillText', espOnline ? 'ESP32: онлайн' : 'ESP32: офлайн');
+                    setEl('mobBlePillText', `BLE · ${bleOnlineCnt}/2`);
+                    setEl('mobRfPillText', `CC1101 · ${rfMode}`);
+                    setEl('ovLiveSyncText', `Оновлено · ${new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`);
+
+                    // Overview Lighting Toggles State Sync
+                    const relaysReady = s.relays_installed !== false;
+                    const syncToggle = (btnId, subId, isOn, idleSub) => {
+                        const btn = document.getElementById(btnId);
+                        const sub = document.getElementById(subId);
+                        if (btn) {
+                            btn.classList.toggle('is-on', Boolean(isOn));
+                            btn.setAttribute('aria-checked', isOn ? 'true' : 'false');
+                            const row = btn.closest('.lighting-row');
+                            if (row) row.classList.toggle('is-on', Boolean(isOn));
+                        }
+                        if (sub) {
+                            sub.textContent = !relaysReady ? 'Статус: очікує реле' : (isOn ? 'Увімкнено' : idleSub);
+                        }
+                    };
+                    syncToggle('ovToggleBasement', 'ovStatusBasement', Boolean(s.light), 'Вимкнено');
+                    syncToggle('ovToggleFloor2', 'ovStatusFloor2', Boolean(s.floor2_light || s.light), 'Вимкнено');
+                    syncToggle('ovToggleFan', 'ovStatusFan', Boolean(s.fan), 'гараж · вимкнено');
+
+                    // Presence & Events bottom strip (#presenceCard)
+                    const pres = s.presence || {};
+                    const presList = Array.isArray(pres.present_now) ? pres.present_now : [];
+                    const presCnt = typeof pres.present_count === 'number' ? pres.present_count : presList.length;
+                    const ovPresEl = document.getElementById('ovPresenceSummary');
+                    if (ovPresEl) {
+                        if (presCnt > 0) {
+                            const names = presList.map(p => escapeHtml(p.name || 'Пристрій')).slice(0, 3).join(', ');
+                            ovPresEl.innerHTML = `<strong>Присутність</strong> — ${presCnt} (${names})`;
+                        } else {
+                            ovPresEl.innerHTML = '<strong>Присутність</strong> — нікого не зафіксовано';
+                        }
+                    }
+                    const ovEventsEl = document.getElementById('ovEventsText');
+                    if (ovEventsEl) {
+                        const espTxt = espOnline ? 'ESP32 на зв\'язку' : 'ESP32 офлайн';
+                        ovEventsEl.innerHTML = `<strong>CC1101</strong> · ${escapeHtml(rfMode)} &nbsp;|&nbsp; <strong>BLE</strong> · ${bleOnlineCnt}/2 онлайн &nbsp;|&nbsp; <strong>Вузол</strong> · ${espTxt}`;
+                    }
+
                     // Battery (calculate only from real configured sensors)
                     if (telBat) {
                         const bats = [];
@@ -542,8 +835,144 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // --- TELEMETRY CHART (Chart.js) ---
+    let activeChartFloor = 'all';
+    const chartFloorBtns = document.querySelectorAll('.chart-floor-btn');
+    chartFloorBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+            const floor = btn.getAttribute('data-chart-floor') || 'all';
+            if (floor === activeChartFloor) return;
+            activeChartFloor = floor;
+            chartFloorBtns.forEach(b => {
+                const isActive = b === btn;
+                b.classList.toggle('active', isActive);
+                b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+            });
+            initOrUpdateChart();
+        });
+    });
+
+    function buildChartInstance(ctx, labels, datasets, showHumidityAxis) {
+        if (telemetryChart) {
+            telemetryChart.data.labels = labels;
+            telemetryChart.data.datasets = datasets;
+            if (telemetryChart.options && telemetryChart.options.scales && telemetryChart.options.scales.y1) {
+                telemetryChart.options.scales.y1.display = showHumidityAxis;
+            }
+            telemetryChart.update();
+            return;
+        }
+        telemetryChart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: datasets
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                interaction: {
+                    mode: 'index',
+                    intersect: false
+                },
+                scales: {
+                    x: {
+                        grid: { color: 'rgba(0, 229, 255, 0.09)' },
+                        ticks: { color: '#8ecae0' }
+                    },
+                    y: {
+                        type: 'linear',
+                        display: true,
+                        position: 'left',
+                        grid: { color: 'rgba(0, 229, 255, 0.09)' },
+                        ticks: { color: '#00e5ff' }
+                    },
+                    y1: {
+                        type: 'linear',
+                        display: showHumidityAxis,
+                        position: 'right',
+                        grid: { drawOnChartArea: false },
+                        ticks: { color: '#ffb300' }
+                    }
+                },
+                plugins: {
+                    legend: {
+                        labels: { color: '#ecfeff', font: { size: 12 } }
+                    },
+                    tooltip: {
+                        backgroundColor: 'rgba(4, 17, 25, 0.94)',
+                        titleColor: '#ecfeff',
+                        bodyColor: '#8ecae0',
+                        borderColor: 'rgba(0, 229, 255, 0.48)',
+                        borderWidth: 1,
+                        padding: 10
+                    }
+                }
+            }
+        });
+    }
+
     function initOrUpdateChart() {
-        fetch('/api/telemetry/history')
+        const canvas = document.getElementById('telemetryChart');
+        if (!canvas || !window.Chart) return;
+        const ctx = canvas.getContext('2d');
+
+        if (activeChartFloor === 'all') {
+            Promise.all([
+                fetch('/api/telemetry/history?floor=floor1&hours=24').then(r => r.json()).catch(() => ({})),
+                fetch('/api/telemetry/history?floor=basement&hours=24').then(r => r.json()).catch(() => ({})),
+                fetch('/api/telemetry/history?floor=floor2&hours=24').then(r => r.json()).catch(() => ({}))
+            ])
+                .then(([resF1, resFB, resF2]) => {
+                    const seriesDefs = [
+                        { label: '🏠 1-й поверх (Гараж)', color: '#00e5ff', bg: 'rgba(0, 229, 255, 0.14)', history: (resF1 && resF1.history) || [] },
+                        { label: '⚓ Підвал', color: '#22c55e', bg: 'rgba(34, 197, 94, 0.14)', history: (resFB && resFB.history) || [] },
+                        { label: '🏢 2-й поверх', color: '#ffb300', bg: 'rgba(255, 179, 0, 0.14)', history: (resF2 && resF2.history) || [] }
+                    ];
+
+                    const timeTsMap = new Map();
+                    const floorMaps = seriesDefs.map(def => {
+                        const map = new Map();
+                        def.history.forEach(item => {
+                            if (!item || !item.time) return;
+                            const timeKey = String(item.time).slice(0, 5);
+                            const tsVal = Number(item.timestamp || 0);
+                            if (!timeTsMap.has(timeKey) || (tsVal > 0 && tsVal < timeTsMap.get(timeKey))) {
+                                timeTsMap.set(timeKey, tsVal);
+                            }
+                            if (item.temperature !== null && item.temperature !== undefined) {
+                                map.set(timeKey, Number(item.temperature));
+                            }
+                        });
+                        return map;
+                    });
+
+                    const labels = Array.from(timeTsMap.entries())
+                        .sort((a, b) => (a[1] && b[1]) ? (a[1] - b[1]) : a[0].localeCompare(b[0]))
+                        .map(entry => entry[0]);
+
+                    const datasets = seriesDefs.map((def, idx) => ({
+                        label: def.label,
+                        data: labels.map(t => floorMaps[idx].has(t) ? floorMaps[idx].get(t) : null),
+                        borderColor: def.color,
+                        backgroundColor: def.bg,
+                        pointBackgroundColor: def.color,
+                        pointBorderColor: '#030b10',
+                        pointRadius: 2.5,
+                        pointHoverRadius: 5,
+                        borderWidth: 2.2,
+                        tension: 0.35,
+                        spanGaps: true,
+                        fill: false,
+                        yAxisID: 'y'
+                    }));
+
+                    buildChartInstance(ctx, labels, datasets, false);
+                })
+                .catch(err => console.warn('Chart load error:', err));
+            return;
+        }
+
+        fetch(`/api/telemetry/history?floor=${encodeURIComponent(activeChartFloor)}&hours=24`)
             .then(res => res.json())
             .then(data => {
                 if (data.success && data.history) {
@@ -551,18 +980,6 @@ document.addEventListener('DOMContentLoaded', () => {
                     const temps = data.history.map(item => item.temperature);
                     const hums = data.history.map(item => item.humidity);
 
-                    const canvas = document.getElementById('telemetryChart');
-                    if (!canvas || !window.Chart) return;
-
-                    if (telemetryChart) {
-                        telemetryChart.data.labels = labels;
-                        telemetryChart.data.datasets[0].data = temps;
-                        telemetryChart.data.datasets[1].data = hums;
-                        telemetryChart.update();
-                        return;
-                    }
-
-                    const ctx = canvas.getContext('2d');
                     const tempGradient = ctx.createLinearGradient(0, 0, 0, 280);
                     tempGradient.addColorStop(0, 'rgba(0, 229, 255, 0.30)');
                     tempGradient.addColorStop(1, 'rgba(0, 229, 255, 0.01)');
@@ -571,81 +988,37 @@ document.addEventListener('DOMContentLoaded', () => {
                     humGradient.addColorStop(0, 'rgba(255, 179, 0, 0.22)');
                     humGradient.addColorStop(1, 'rgba(255, 179, 0, 0.01)');
 
-                    telemetryChart = new Chart(ctx, {
-                        type: 'line',
-                        data: {
-                            labels: labels,
-                            datasets: [
-                                {
-                                    label: 'Температура (°C)',
-                                    data: temps,
-                                    borderColor: '#00e5ff',
-                                    backgroundColor: tempGradient,
-                                    pointBackgroundColor: '#38f6ff',
-                                    pointBorderColor: '#030b10',
-                                    pointHoverRadius: 5,
-                                    borderWidth: 2.2,
-                                    tension: 0.35,
-                                    fill: true,
-                                    yAxisID: 'y'
-                                },
-                                {
-                                    label: 'Вологість (%)',
-                                    data: hums,
-                                    borderColor: '#ffb300',
-                                    backgroundColor: humGradient,
-                                    pointBackgroundColor: '#ffd54f',
-                                    pointBorderColor: '#030b10',
-                                    pointHoverRadius: 5,
-                                    borderWidth: 2,
-                                    tension: 0.35,
-                                    fill: true,
-                                    yAxisID: 'y1'
-                                }
-                            ]
+                    const datasets = [
+                        {
+                            label: 'Температура (°C)',
+                            data: temps,
+                            borderColor: '#00e5ff',
+                            backgroundColor: tempGradient,
+                            pointBackgroundColor: '#38f6ff',
+                            pointBorderColor: '#030b10',
+                            pointHoverRadius: 5,
+                            borderWidth: 2.2,
+                            tension: 0.35,
+                            spanGaps: true,
+                            fill: true,
+                            yAxisID: 'y'
                         },
-                        options: {
-                            responsive: true,
-                            maintainAspectRatio: false,
-                            interaction: {
-                                mode: 'index',
-                                intersect: false
-                            },
-                            scales: {
-                                x: {
-                                    grid: { color: 'rgba(0, 229, 255, 0.09)' },
-                                    ticks: { color: '#8ecae0' }
-                                },
-                                y: {
-                                    type: 'linear',
-                                    display: true,
-                                    position: 'left',
-                                    grid: { color: 'rgba(0, 229, 255, 0.09)' },
-                                    ticks: { color: '#00e5ff' }
-                                },
-                                y1: {
-                                    type: 'linear',
-                                    display: true,
-                                    position: 'right',
-                                    grid: { drawOnChartArea: false },
-                                    ticks: { color: '#ffb300' }
-                                }
-                            },
-                            plugins: {
-                                legend: {
-                                    labels: { color: '#ecfeff', font: { size: 12 } }
-                                },
-                                tooltip: {
-                                    backgroundColor: 'rgba(4, 17, 25, 0.94)',
-                                    titleColor: '#ecfeff',
-                                    bodyColor: '#8ecae0',
-                                    borderColor: 'rgba(0, 229, 255, 0.48)',
-                                    borderWidth: 1,
-                                    padding: 10
-                                }
-                            }
+                        {
+                            label: 'Вологість (%)',
+                            data: hums,
+                            borderColor: '#ffb300',
+                            backgroundColor: humGradient,
+                            pointBackgroundColor: '#ffd54f',
+                            pointBorderColor: '#030b10',
+                            pointHoverRadius: 5,
+                            borderWidth: 2,
+                            tension: 0.35,
+                            spanGaps: true,
+                            fill: true,
+                            yAxisID: 'y1'
                         }
-                    });
+                    ];
+                    buildChartInstance(ctx, labels, datasets, true);
                 }
             })
             .catch(err => console.warn('Chart load error:', err));
@@ -676,7 +1049,33 @@ document.addEventListener('DOMContentLoaded', () => {
 
                     if (sidebarJblBadge) {
                         sidebarJblBadge.textContent = isConnected ? spkName : 'Відключено';
-                        sidebarJblBadge.className = isConnected ? 'badge badge-accent' : 'badge';
+                        sidebarJblBadge.className = isConnected ? 'hud-pill hud-pill-cyan' : 'hud-pill';
+                    }
+                    // Sync Overview Media Now Card
+                    const ovSpeakerName = document.getElementById('ovSpeakerName');
+                    const ovSpeakerDot = document.getElementById('ovSpeakerDot');
+                    const ovMediaTrack = document.getElementById('ovMediaTrack');
+                    const ovMediaSub = document.getElementById('ovMediaSub');
+                    const ovMediaPlayBtn = document.getElementById('ovMediaPlayBtn');
+                    if (ovSpeakerName) {
+                        ovSpeakerName.textContent = (s.floor === 'garage' || (spkName && spkName.includes('JBL'))) ? 'JBL Clip 5' : 'JX-BT';
+                    }
+                    if (ovSpeakerDot) {
+                        ovSpeakerDot.className = `hud-dot ${isConnected ? 'hud-dot-green' : 'hud-dot-amber'}`;
+                    }
+                    if (ovMediaTrack) {
+                        ovMediaTrack.textContent = (s.playing && s.current_track) ? s.current_track : 'Немає активного відтворення';
+                    }
+                    if (ovMediaSub) {
+                        ovMediaSub.textContent = isConnected
+                            ? `${spkName} · гучність ${s.volume ?? 33}% · радіо · проектор`
+                            : 'JX-BT · JBL Clip 5 · радіо · проектор';
+                    }
+                    if (ovMediaPlayBtn) {
+                        ovMediaPlayBtn.dataset.playing = s.playing ? 'true' : 'false';
+                        ovMediaPlayBtn.innerHTML = s.playing
+                            ? '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" fill="currentColor"/><rect x="14" y="5" width="4" height="14" fill="currentColor"/></svg>'
+                            : '<svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="8 5 19 12 8 19 8 5" fill="currentColor" stroke="none"/></svg>';
                     }
                     if (window.SmartGarageHUD && typeof window.SmartGarageHUD.setEqualizerActive === 'function') {
                         window.SmartGarageHUD.setEqualizerActive(Boolean(s.playing));
@@ -1213,12 +1612,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 chip.classList.add('active');
             }
 
-            const imgHtml = st.favicon ? `<img src="${st.favicon}" alt="" onerror="this.style.display='none'">` : '<span>📻</span>';
+            const iconHtml = st.favicon
+                ? `<img src="${st.favicon}" alt="" loading="lazy" onerror="this.parentElement.textContent='📻'">`
+                : '📻';
             const cleanName = st.name.length > 22 ? st.name.substring(0, 20) + '...' : st.name;
             const primaryTag = st.tags ? st.tags.split(',')[0].trim() : '';
 
             chip.innerHTML = `
-                ${imgHtml}
+                <span class="radio-icon-box">${iconHtml}</span>
                 <span title="${st.name}">${cleanName}</span>
                 ${primaryTag ? `<span class="radio-tag">${primaryTag}</span>` : ''}
             `;
@@ -3612,6 +4013,132 @@ document.addEventListener('DOMContentLoaded', () => {
             loadRfStatus();
         }
     }, 3500);
+
+    // --- OVERVIEW INTERACTIVE CONTROLS (Lighting, Media Now, AI Quick Command) ---
+    const ovToggleBasement = document.getElementById('ovToggleBasement');
+    if (ovToggleBasement) {
+        ovToggleBasement.addEventListener('click', () => {
+            const nextAction = ovToggleBasement.classList.contains('is-on') ? 'off' : 'on';
+            fetch('/api/device/zone/control', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ zone: 'basement_light', action: nextAction })
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (!d.success && d.error) {
+                    const sub = document.getElementById('ovStatusBasement');
+                    if (sub) sub.textContent = d.error;
+                }
+                updateTelemetry();
+            })
+            .catch(() => {});
+        });
+    }
+
+    const ovToggleFloor2 = document.getElementById('ovToggleFloor2');
+    if (ovToggleFloor2) {
+        ovToggleFloor2.addEventListener('click', () => {
+            const nextAction = ovToggleFloor2.classList.contains('is-on') ? 'off' : 'on';
+            fetch('/api/device/zone/control', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ zone: 'floor2_light', action: nextAction })
+            })
+            .then(r => r.json())
+            .then(d => {
+                if (!d.success && d.error) {
+                    const sub = document.getElementById('ovStatusFloor2');
+                    if (sub) sub.textContent = d.error;
+                }
+                updateTelemetry();
+            })
+            .catch(() => {});
+        });
+    }
+
+    const ovToggleFan = document.getElementById('ovToggleFan');
+    if (ovToggleFan) {
+        ovToggleFan.addEventListener('click', () => {
+            fetch('/api/device/fan/toggle', { method: 'POST' })
+                .then(r => r.json())
+                .then(d => {
+                    if (!d.success && d.error) {
+                        const sub = document.getElementById('ovStatusFan');
+                        if (sub) sub.textContent = d.error;
+                    }
+                    updateTelemetry();
+                })
+                .catch(() => {});
+        });
+    }
+
+    const ovBtnAllLightsOff = document.getElementById('ovBtnAllLightsOff');
+    if (ovBtnAllLightsOff) {
+        ovBtnAllLightsOff.addEventListener('click', () => {
+            ovBtnAllLightsOff.disabled = true;
+            fetch('/api/device/light/state', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ state: false })
+            })
+            .then(() => updateTelemetry())
+            .catch(() => {})
+            .finally(() => { ovBtnAllLightsOff.disabled = false; });
+        });
+    }
+
+    const ovSpeakerPill = document.getElementById('ovSpeakerPill');
+    if (ovSpeakerPill) {
+        ovSpeakerPill.addEventListener('click', () => {
+            const nameEl = document.getElementById('ovSpeakerName');
+            const isJbl = nameEl && nameEl.textContent.includes('JBL');
+            const targetFloor = isJbl ? 'floor1' : 'garage';
+            fetch('/api/speaker/switch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ floor: targetFloor, mac: targetFloor })
+            })
+            .then(() => updateSpeakerStatus())
+            .catch(() => {});
+        });
+    }
+
+    const ovMediaPlayBtn = document.getElementById('ovMediaPlayBtn');
+    if (ovMediaPlayBtn) {
+        ovMediaPlayBtn.addEventListener('click', () => {
+            const isPlaying = ovMediaPlayBtn.dataset.playing === 'true';
+            const action = isPlaying ? 'pause' : 'resume';
+            fetch('/api/speaker/control', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action })
+            })
+            .then(() => updateSpeakerStatus())
+            .catch(() => {});
+        });
+    }
+
+    const ovAiVoiceTrigger = document.getElementById('ovAiVoiceTrigger');
+    if (ovAiVoiceTrigger) {
+        ovAiVoiceTrigger.addEventListener('click', () => {
+            activateMainTab('consoleTab');
+            if (commandInput) commandInput.focus();
+        });
+    }
+
+    const ovCommandForm = document.getElementById('ovCommandForm');
+    const ovCommandInput = document.getElementById('ovCommandInput');
+    if (ovCommandForm && ovCommandInput) {
+        ovCommandForm.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const text = ovCommandInput.value.trim();
+            if (!text) return;
+            ovCommandInput.value = '';
+            activateMainTab('consoleTab');
+            sendCommand(text);
+        });
+    }
 
     function escapeHtml(text) {
         if (!text) return '';

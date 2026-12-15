@@ -3,13 +3,13 @@ project:
   version: 0.1.9
 llm:
   provider: openrouter
-  model: google/gemini-3-flash-preview
+  model: anthropic/claude-haiku-4.5
   fallback_model: openai/gpt-4o-mini
   api_base: https://openrouter.ai/api/v1
   api_key: ''
   temperature: 0.95
   max_tokens: 700
-  timeout: 8
+  timeout: 12
   max_retries: 2
   retry_backoff: 1.0
   daily_budget_usd: 1.0
