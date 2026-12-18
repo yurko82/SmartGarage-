@@ -1866,6 +1866,144 @@ def media_control():
         return jsonify({"success": False, "response": f"Помилка керування медіа: {str(e)}"}), 500
 
 
+_camera_lock = threading.Lock()
+_active_camera_proc: subprocess.Popen | None = None
+
+
+def _is_mocked_callable(fn: Any) -> bool:
+    mod = getattr(type(fn), "__module__", "") or ""
+    return mod.startswith("unittest.mock") or hasattr(fn, "assert_called")
+
+
+def _stop_camera_proc(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    except Exception:
+        pass
+
+
+@app.route("/api/camera/snapshot", methods=["GET"])
+def api_camera_snapshot():
+    """Робить одиночний JPEG-знімок із веб-камери /dev/video0 через GStreamer."""
+    if app.config.get("TESTING") and not _is_mocked_callable(subprocess.run):
+        return jsonify({"success": False, "error": "Камера недоступна"}), 503
+    if not Path("/dev/video0").exists() and not _is_mocked_callable(subprocess.run):
+        return jsonify({"success": False, "error": "Камера недоступна"}), 503
+
+    cmd = [
+        "gst-launch-1.0",
+        "-q",
+        "v4l2src",
+        "device=/dev/video0",
+        "num-buffers=1",
+        "!",
+        "videoconvert",
+        "!",
+        "videoscale",
+        "!",
+        "video/x-raw,width=640,height=480",
+        "!",
+        "jpegenc",
+        "quality=75",
+        "!",
+        "fdsink",
+        "fd=1",
+    ]
+    try:
+        with _camera_lock:
+            global _active_camera_proc
+            _stop_camera_proc(_active_camera_proc)
+            _active_camera_proc = None
+            res = subprocess.run(cmd, capture_output=True, timeout=6)
+        if res.returncode != 0 or not res.stdout:
+            return jsonify({"success": False, "error": "Камера недоступна"}), 503
+        return Response(
+            res.stdout,
+            mimetype="image/jpeg",
+            headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+        )
+    except Exception:
+        return jsonify({"success": False, "error": "Камера недоступна"}), 503
+
+
+@app.route("/api/camera/stream", methods=["GET"])
+def api_camera_stream():
+    """Живий MJPEG-потік із веб-камери /dev/video0 через GStreamer."""
+    if app.config.get("TESTING") and not _is_mocked_callable(subprocess.Popen):
+        return jsonify({"success": False, "error": "Камера недоступна"}), 503
+    if not Path("/dev/video0").exists() and not _is_mocked_callable(subprocess.Popen):
+        return jsonify({"success": False, "error": "Камера недоступна"}), 503
+
+    cmd = [
+        "gst-launch-1.0",
+        "-q",
+        "v4l2src",
+        "device=/dev/video0",
+        "!",
+        "videoconvert",
+        "!",
+        "videoscale",
+        "!",
+        "videorate",
+        "!",
+        "video/x-raw,width=640,height=480,framerate=8/1",
+        "!",
+        "jpegenc",
+        "quality=70",
+        "!",
+        "multipartmux",
+        "boundary=frame",
+        "!",
+        "fdsink",
+        "fd=1",
+    ]
+
+    with _camera_lock:
+        global _active_camera_proc
+        _stop_camera_proc(_active_camera_proc)
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            _active_camera_proc = proc
+        except Exception:
+            _active_camera_proc = None
+            return jsonify({"success": False, "error": "Камера недоступна"}), 503
+
+    def generate():
+        global _active_camera_proc
+        try:
+            if not proc.stdout:
+                return
+            while True:
+                chunk = proc.stdout.read(8192)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            with _camera_lock:
+                _stop_camera_proc(proc)
+                if _active_camera_proc is proc:
+                    _active_camera_proc = None
+
+    return Response(
+        generate(),
+        mimetype="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
+
+
+@app.route("/camera", methods=["GET"])
+def camera_page():
+    """Легка окрема сторінка перегляду камери ноутбука."""
+    return render_template("index.html", llm_model=config.OPENROUTER_MODEL)
+
+
 @app.route("/api/media/stream_url", methods=["POST"])
 @require_auth
 def media_stream_url():

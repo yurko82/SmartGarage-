@@ -7,7 +7,7 @@
     <title>Smart Garage — Центр керування</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏠</text></svg>">
     <link rel="stylesheet" href="/static/css/theme.css?v=1.0.0">
-    <link rel="stylesheet" href="/static/css/style.css?v=1.0.1">
+    <link rel="stylesheet" href="/static/css/style.css?v=1.0.2">
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
@@ -585,6 +585,31 @@
                                 <button type="submit" id="ovCommandSubmit" class="btn-ov-send">НАДІСЛАТИ</button>
                             </form>
                         </article>
+                    </section>
+
+                    <!-- Камера ноутбука (Live) + Швидкий тест світла підвалу -->
+                    <section class="hud-panel hud-corners ov-camera-card" id="ovCameraCard" aria-label="Камера ноутбука Live">
+                        <div class="ov-camera-head">
+                            <div class="ov-camera-title-wrap">
+                                <h3>📷 Камера ноутбука (Live)</h3>
+                                <span class="ov-camera-status" id="ovCameraStatus">Вимкнено</span>
+                            </div>
+                            <div class="ov-camera-actions">
+                                <button type="button" class="btn-cam btn-cam-play" id="btnOvCamStream">▶ Увімкнути відео</button>
+                                <button type="button" class="btn-cam btn-cam-stop" id="btnOvCamStop">⏹️ Стоп</button>
+                                <button type="button" class="btn-cam btn-cam-snap" id="btnOvCamSnap">📸 Кадр</button>
+                            </div>
+                        </div>
+                        <div class="ov-camera-viewport">
+                            <img id="ovCameraFeed" class="ov-camera-feed" alt="Трансляція веб-камери" style="display: none;">
+                            <div id="ovCameraPlaceholder" class="ov-camera-placeholder">Натисніть «▶ Увімкнути відео» або «📸 Кадр» для перегляду</div>
+                        </div>
+                        <div class="ov-camera-relay-bar">
+                            <button type="button" class="btn-cam-relay btn-cam-relay-rf" id="btnOvCamBasementTest">💡 Світло Підвал (RF)</button>
+                            <button type="button" class="quick-btn btn-cam-relay" data-cmd="light toggle">💡 Світло Гараж</button>
+                            <button type="button" class="quick-btn btn-cam-relay" data-cmd="fan toggle">💨 Витяжка</button>
+                            <span class="ov-camera-relay-msg" id="ovCamRelayMsg"></span>
+                        </div>
                     </section>
 
                     <!-- Нижня стрічка подій та присутності (#presenceCard) -->
@@ -1510,7 +1535,7 @@
     </nav>
 
     <script src="/static/js/api.js?v=1.0.0"></script>
-    <script src="/static/js/app.js?v=1.0.1"></script>
+    <script src="/static/js/app.js?v=1.0.2"></script>
     <script src="/static/js/hud-fx.js?v=1.0.0"></script>
 </body>
 </html>

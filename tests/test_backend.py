@@ -3498,8 +3498,8 @@ class TestWebAuditContracts(unittest.TestCase):
 
         # Cache-buster оновлено у dashboard.html та index.html
         self.assertIn("theme.css?v=0.9.0", html)
-        self.assertIn("dashboard.css?v=0.9.1", html)
-        self.assertIn("dashboard.js?v=0.9.1", html)
+        self.assertIn("dashboard.css?v=0.9.2", html)
+        self.assertIn("dashboard.js?v=0.9.2", html)
         self.assertIn("api.js?v=0.9.0", html)
         self.assertIn("hud-fx.js?v=0.9.0", html)
         self.assertIn('name="theme-color" content="#030b10"', html)
@@ -3508,9 +3508,9 @@ class TestWebAuditContracts(unittest.TestCase):
         self.assertEqual(res_index.status_code, 200)
         index_html = res_index.get_data(as_text=True)
         self.assertIn("theme.css?v=1.0.0", index_html)
-        self.assertIn("style.css?v=1.0.1", index_html)
+        self.assertIn("style.css?v=1.0.2", index_html)
         self.assertIn("api.js?v=1.0.0", index_html)
-        self.assertIn("app.js?v=1.0.1", index_html)
+        self.assertIn("app.js?v=1.0.2", index_html)
         self.assertIn("hud-fx.js?v=1.0.0", index_html)
         self.assertIn('name="theme-color" content="#040c12"', index_html)
 
@@ -3566,6 +3566,39 @@ class TestWebAuditContracts(unittest.TestCase):
             self.assertIn(".radio-icon-box", css_text)
             self.assertIn("width: 22px;", css_text)
             self.assertIn("height: 22px;", css_text)
+
+    def test_camera_snapshot_stream_and_ui_contract(self):
+        """GET /api/camera/snapshot (успіх з моком + 503 при офлайні) та блок камери на обох сторінках."""
+        from types import SimpleNamespace
+
+        # 1. Без моку в TESTING=True -> чесний 503
+        res_unmocked = self.client.get("/api/camera/snapshot")
+        self.assertEqual(res_unmocked.status_code, 503)
+        self.assertFalse(res_unmocked.get_json()["success"])
+
+        # 2. Успішний знімок із моком subprocess.run
+        fake_jpeg = b"\xff\xd8\xff\xe0FAKEJPEGDATA\xff\xd9"
+        with patch("server.webapp.subprocess.run", return_value=SimpleNamespace(returncode=0, stdout=fake_jpeg)):
+            res_ok = self.client.get("/api/camera/snapshot")
+            self.assertEqual(res_ok.status_code, 200)
+            self.assertEqual(res_ok.mimetype, "image/jpeg")
+            self.assertEqual(res_ok.data, fake_jpeg)
+
+        # 3. Помилка камери (returncode != 0) -> 503
+        with patch("server.webapp.subprocess.run", return_value=SimpleNamespace(returncode=1, stdout=b"")):
+            res_err = self.client.get("/api/camera/snapshot")
+            self.assertEqual(res_err.status_code, 503)
+            self.assertFalse(res_err.get_json()["success"])
+
+        # 4. Наявність блоку камери та кнопок тестування в index.html та dashboard.html
+        root = Path(__file__).resolve().parent.parent
+        index_html = (root / "server" / "templates" / "index.html").read_text(encoding="utf-8")
+        for marker in ("ovCameraCard", "btnOvCamStream", "btnOvCamStop", "btnOvCamSnap", "btnOvCamBasementTest"):
+            self.assertIn(marker, index_html)
+
+        dash_html = (root / "server" / "templates" / "dashboard.html").read_text(encoding="utf-8")
+        for marker in ("dashCameraCard", "btnDashCamStream", "btnDashCamStop", "btnDashCamSnap", "btnDashCamBasementTest"):
+            self.assertIn(marker, dash_html)
 
 
 if __name__ == "__main__":

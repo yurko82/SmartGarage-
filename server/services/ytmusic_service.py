@@ -178,13 +178,14 @@ class YTMusicService:
         cmd = [
             ytdlp_bin,
             "--cookies-from-browser", "firefox",
+            "--socket-timeout", "10",
             "--flat-playlist",
             "-J",
             "https://www.youtube.com/feed/playlists"
         ]
 
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
             if res.returncode == 0 and res.stdout.strip():
                 data = json.loads(res.stdout)
                 entries = data.get("entries", [])
@@ -240,6 +241,7 @@ class YTMusicService:
         cmd = [
             ytdlp_bin,
             "--cookies-from-browser", "firefox",
+            "--socket-timeout", "10",
             "--flat-playlist",
             "-J",
             target_url
@@ -247,7 +249,7 @@ class YTMusicService:
 
         tracks: list[dict[str, Any]] = []
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=25)
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
             if res.returncode == 0 and res.stdout.strip():
                 data = json.loads(res.stdout)
                 entries = data.get("entries", [])

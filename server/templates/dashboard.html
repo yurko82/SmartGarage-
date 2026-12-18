@@ -10,7 +10,7 @@
     <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🏠</text></svg>">
     <link rel="manifest" href="/manifest.json">
     <link rel="stylesheet" href="/static/css/theme.css?v=0.9.0">
-    <link rel="stylesheet" href="/static/css/dashboard.css?v=0.9.1">
+    <link rel="stylesheet" href="/static/css/dashboard.css?v=0.9.2">
 </head>
 <body>
     <!-- Багатошарова жива голографічна HUD-сцена -->
@@ -349,6 +349,29 @@
                     </div>
                 </article>
             </div>
+
+            <!-- КАМЕРА НОУТБУКА (LIVE) ПРЯМО НА ДАШБОРДІ -->
+            <section class="dash-camera-card hud-corners" id="dashCameraCard" aria-label="Камера Live">
+                <div class="dash-camera-head">
+                    <div class="dash-camera-title-wrap">
+                        <span class="dash-camera-title">📷 Камера (Live)</span>
+                        <span class="dash-camera-status" id="dashCameraStatus">Вимкнено</span>
+                    </div>
+                    <div class="dash-camera-btns">
+                        <button type="button" class="btn-dash-cam btn-dash-cam-play" id="btnDashCamStream">▶ Відео</button>
+                        <button type="button" class="btn-dash-cam btn-dash-cam-stop" id="btnDashCamStop">⏹️ Стоп</button>
+                        <button type="button" class="btn-dash-cam btn-dash-cam-snap" id="btnDashCamSnap">📸 Кадр</button>
+                    </div>
+                </div>
+                <div class="dash-camera-viewport">
+                    <img id="dashCameraFeed" class="dash-camera-feed" alt="Трансляція камери" style="display: none;">
+                    <div id="dashCameraPlaceholder" class="dash-camera-placeholder">Натисніть «▶ Відео» або «📸 Кадр»</div>
+                </div>
+                <div class="dash-camera-relay-bar">
+                    <button type="button" class="btn-dash-cam-rf" id="btnDashCamBasementTest">💡 Світло Підвал (RF)</button>
+                    <span class="dash-camera-relay-msg" id="dashCamRelayMsg"></span>
+                </div>
+            </section>
         </main>
 
         <!-- ================================================================
@@ -1346,7 +1369,7 @@
 
     <script src="/static/js/chart.min.js"></script>
     <script src="/static/js/api.js?v=0.9.0"></script>
-    <script src="/static/js/dashboard.js?v=0.9.1"></script>
+    <script src="/static/js/dashboard.js?v=0.9.2"></script>
     <script src="/static/js/hud-fx.js?v=0.9.0"></script>
 </body>
 </html>

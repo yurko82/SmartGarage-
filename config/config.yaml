@@ -7,9 +7,9 @@ llm:
   fallback_model: openai/gpt-4o-mini
   api_base: https://openrouter.ai/api/v1
   api_key: ''
-  temperature: 0.95
-  max_tokens: 700
-  timeout: 12
+  temperature: 0.7
+  max_tokens: 180
+  timeout: 25
   max_retries: 2
   retry_backoff: 1.0
   daily_budget_usd: 1.0
@@ -70,7 +70,7 @@ tts:
   model: ''  # Використовується лише для моделей типу eleven_flash_v2_5 (для edge залишається порожнім)
   voice_id: uk-UA-PolinaNeural
   language: uk
-  rate: +0%
+  rate: '+8%'
   timeout_seconds: 10.0
   max_text_length: 500
   max_retries: 2

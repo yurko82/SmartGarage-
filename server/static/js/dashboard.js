@@ -4124,6 +4124,116 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    // --- DASHBOARD CAMERA LIVE & SNAPSHOT (#dashCameraCard) ---
+    const dashCamFeed = document.getElementById('dashCameraFeed');
+    const dashCamPlaceholder = document.getElementById('dashCameraPlaceholder');
+    const dashCamStatus = document.getElementById('dashCameraStatus');
+    const btnDashCamStream = document.getElementById('btnDashCamStream');
+    const btnDashCamStop = document.getElementById('btnDashCamStop');
+    const btnDashCamSnap = document.getElementById('btnDashCamSnap');
+    const btnDashCamBasementTest = document.getElementById('btnDashCamBasementTest');
+    const dashCamRelayMsg = document.getElementById('dashCamRelayMsg');
+
+    function stopDashCamera() {
+        if (dashCamFeed) {
+            dashCamFeed.removeAttribute('src');
+            dashCamFeed.src = '';
+            dashCamFeed.style.display = 'none';
+        }
+        if (dashCamPlaceholder) {
+            dashCamPlaceholder.textContent = 'Натисніть «▶ Відео» або «📸 Кадр»';
+            dashCamPlaceholder.style.display = 'flex';
+        }
+        if (dashCamStatus) {
+            dashCamStatus.textContent = 'Вимкнено';
+            dashCamStatus.className = 'dash-camera-status';
+        }
+    }
+
+    if (dashCamFeed) {
+        dashCamFeed.addEventListener('load', () => {
+            dashCamFeed.style.display = 'block';
+            if (dashCamPlaceholder) dashCamPlaceholder.style.display = 'none';
+        });
+        dashCamFeed.addEventListener('error', () => {
+            if (!dashCamFeed.getAttribute('src')) return;
+            dashCamFeed.style.display = 'none';
+            if (dashCamPlaceholder) {
+                dashCamPlaceholder.textContent = 'Камера недоступна (/dev/video0)';
+                dashCamPlaceholder.style.display = 'flex';
+            }
+            if (dashCamStatus) {
+                dashCamStatus.textContent = 'Недоступна';
+                dashCamStatus.className = 'dash-camera-status error';
+            }
+        });
+    }
+
+    if (btnDashCamStream) {
+        btnDashCamStream.addEventListener('click', () => {
+            hapticFeedback();
+            if (!dashCamFeed) return;
+            if (dashCamStatus) {
+                dashCamStatus.textContent = 'Live 8 FPS';
+                dashCamStatus.className = 'dash-camera-status live';
+            }
+            if (dashCamPlaceholder) dashCamPlaceholder.style.display = 'none';
+            dashCamFeed.style.display = 'block';
+            dashCamFeed.src = `/api/camera/stream?t=${Date.now()}`;
+        });
+    }
+
+    if (btnDashCamStop) {
+        btnDashCamStop.addEventListener('click', () => {
+            hapticFeedback();
+            stopDashCamera();
+        });
+    }
+
+    if (btnDashCamSnap) {
+        btnDashCamSnap.addEventListener('click', () => {
+            hapticFeedback();
+            if (!dashCamFeed) return;
+            if (dashCamStatus) {
+                dashCamStatus.textContent = 'Кадр';
+                dashCamStatus.className = 'dash-camera-status live';
+            }
+            dashCamFeed.style.display = 'block';
+            if (dashCamPlaceholder) dashCamPlaceholder.style.display = 'none';
+            dashCamFeed.src = `/api/camera/snapshot?t=${Date.now()}`;
+        });
+    }
+
+    if (btnDashCamBasementTest) {
+        let dashNextBasementAct = 'on';
+        btnDashCamBasementTest.addEventListener('click', () => {
+            hapticFeedback();
+            const act = dashNextBasementAct;
+            dashNextBasementAct = (act === 'on') ? 'off' : 'on';
+            btnDashCamBasementTest.disabled = true;
+            if (dashCamRelayMsg) dashCamRelayMsg.textContent = `Надсилання (${act.toUpperCase()})...`;
+            fetch('/api/rf/relays/basement_light/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: act })
+            })
+                .then(res => res.json().then(data => ({ ok: res.ok, data })))
+                .then(({ ok, data }) => {
+                    if (dashCamRelayMsg) {
+                        dashCamRelayMsg.textContent = ok
+                            ? `✅ Підвал (${act.toUpperCase()})`
+                            : `⚠️ ${(data && (data.error || data.response)) || 'Помилка реле'}`;
+                    }
+                })
+                .catch(err => {
+                    if (dashCamRelayMsg) dashCamRelayMsg.textContent = `⚠️ ${err.message}`;
+                })
+                .finally(() => {
+                    btnDashCamBasementTest.disabled = false;
+                });
+        });
+    }
+
     // Initial view sync & regular polling
     syncViewFromHash();
     updateAssistantHubTile();

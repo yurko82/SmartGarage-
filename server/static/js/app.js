@@ -4140,6 +4140,110 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
+    // --- LAPTOP WEBCAM LIVE & SNAPSHOT (#ovCameraCard) ---
+    const ovCamFeed = document.getElementById('ovCameraFeed');
+    const ovCamPlaceholder = document.getElementById('ovCameraPlaceholder');
+    const ovCamStatus = document.getElementById('ovCameraStatus');
+    const btnOvCamStream = document.getElementById('btnOvCamStream');
+    const btnOvCamStop = document.getElementById('btnOvCamStop');
+    const btnOvCamSnap = document.getElementById('btnOvCamSnap');
+    const btnOvCamBasementTest = document.getElementById('btnOvCamBasementTest');
+    const ovCamRelayMsg = document.getElementById('ovCamRelayMsg');
+
+    function stopOvCamera() {
+        if (ovCamFeed) {
+            ovCamFeed.removeAttribute('src');
+            ovCamFeed.src = '';
+            ovCamFeed.style.display = 'none';
+        }
+        if (ovCamPlaceholder) {
+            ovCamPlaceholder.textContent = 'Натисніть «▶ Увімкнути відео» або «📸 Кадр» для перегляду';
+            ovCamPlaceholder.style.display = 'flex';
+        }
+        if (ovCamStatus) {
+            ovCamStatus.textContent = 'Вимкнено';
+            ovCamStatus.className = 'ov-camera-status';
+        }
+    }
+
+    if (ovCamFeed) {
+        ovCamFeed.addEventListener('load', () => {
+            ovCamFeed.style.display = 'block';
+            if (ovCamPlaceholder) ovCamPlaceholder.style.display = 'none';
+        });
+        ovCamFeed.addEventListener('error', () => {
+            if (!ovCamFeed.getAttribute('src')) return;
+            ovCamFeed.style.display = 'none';
+            if (ovCamPlaceholder) {
+                ovCamPlaceholder.textContent = 'Камера недоступна або не підключена (/dev/video0)';
+                ovCamPlaceholder.style.display = 'flex';
+            }
+            if (ovCamStatus) {
+                ovCamStatus.textContent = 'Недоступна';
+                ovCamStatus.className = 'ov-camera-status error';
+            }
+        });
+    }
+
+    if (btnOvCamStream) {
+        btnOvCamStream.addEventListener('click', () => {
+            if (!ovCamFeed) return;
+            if (ovCamStatus) {
+                ovCamStatus.textContent = 'Live 8 FPS';
+                ovCamStatus.className = 'ov-camera-status live';
+            }
+            if (ovCamPlaceholder) ovCamPlaceholder.style.display = 'none';
+            ovCamFeed.style.display = 'block';
+            ovCamFeed.src = `/api/camera/stream?t=${Date.now()}`;
+        });
+    }
+
+    if (btnOvCamStop) {
+        btnOvCamStop.addEventListener('click', stopOvCamera);
+    }
+
+    if (btnOvCamSnap) {
+        btnOvCamSnap.addEventListener('click', () => {
+            if (!ovCamFeed) return;
+            if (ovCamStatus) {
+                ovCamStatus.textContent = 'Кадр';
+                ovCamStatus.className = 'ov-camera-status live';
+            }
+            ovCamFeed.style.display = 'block';
+            if (ovCamPlaceholder) ovCamPlaceholder.style.display = 'none';
+            ovCamFeed.src = `/api/camera/snapshot?t=${Date.now()}`;
+        });
+    }
+
+    if (btnOvCamBasementTest) {
+        let nextBasementAct = 'on';
+        btnOvCamBasementTest.addEventListener('click', () => {
+            const act = nextBasementAct;
+            nextBasementAct = (act === 'on') ? 'off' : 'on';
+            btnOvCamBasementTest.disabled = true;
+            if (ovCamRelayMsg) ovCamRelayMsg.textContent = `Надсилання (${act.toUpperCase()})...`;
+            fetch('/api/rf/relays/basement_light/test', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: act })
+            })
+                .then(res => res.json().then(data => ({ ok: res.ok, status: res.status, data })))
+                .then(({ ok, data }) => {
+                    if (ovCamRelayMsg) {
+                        ovCamRelayMsg.textContent = ok
+                            ? `✅ Підвал (${act.toUpperCase()})`
+                            : `⚠️ ${(data && (data.error || data.response)) || 'Помилка реле'}`;
+                    }
+                })
+                .catch(err => {
+                    if (ovCamRelayMsg) ovCamRelayMsg.textContent = `⚠️ ${err.message}`;
+                })
+                .finally(() => {
+                    btnOvCamBasementTest.disabled = false;
+                });
+        });
+    }
+
     function escapeHtml(text) {
         if (!text) return '';
         return String(text)
