@@ -1222,101 +1222,100 @@ class ESP32Controller:
         Керування пристроєм у зоні (підвал: світло/вентиляція, 2-й поверх: кухня/вітальня/загальне, гараж).
         Підтримує радіореле 433 МГц та прямі апаратні канали.
         """
-        with self._lock:
-            zone_norm = (zone or "main_light").lower().strip()
-            act_norm = (action or "off").lower().strip()
+        zone_norm = (zone or "main_light").lower().strip()
+        act_norm = (action or "off").lower().strip()
 
-            if zone_norm in ("main_light", "garage", "floor1", "light"):
-                if act_norm == "on":
-                    return bool(self.light_on())
-                else:
-                    self.light_off()
-                    self._send_serial_command("CMD:LIGHT:MAIN:OFF")
-                    return bool(self.last_command_ok)
-
-            elif zone_norm in ("main_fan", "garage_fan"):
-                if act_norm == "on":
-                    return bool(self.fan_on())
-                else:
-                    self.fan_off()
-                    return bool(self.last_command_ok)
-
-            elif zone_norm in ("all", "all_lights", "всі", "все"):
-                if act_norm == "off":
-                    self.light_off()
-                    ok_main = bool(self.last_command_ok)
-                    self._send_serial_command("CMD:LIGHT:MAIN:OFF")
-                    self._send_serial_command("CMD:LIGHT:BASEMENT:OFF")
-                    self._send_serial_command("CMD:LIGHT:FLOOR2:OFF")
-                    for z in ("floor2_kitchen", "floor2_living_room"):
-                        if hasattr(self, "rf_manager"):
-                            r = self.rf_manager.get_relay_by_zone(z)
-                            if r:
-                                self.rf_transmit(r["code_off"], zone=z, action="off", name=str(r.get("name") or ""))
-                    return ok_main or (self.mode == "mock")
-                else:
-                    return bool(self.light_on())
-
-            # Обробка зон через RfManager та радіореле 433 МГц
-            relay = None
-            if hasattr(self, "rf_manager"):
-                relay = self.rf_manager.get_relay_by_zone(zone_norm)
-
-            if relay:
-                code = relay["code_on"] if act_norm == "on" else relay["code_off"]
-                name = str(relay.get("name") or zone_norm)
-                ok = self.rf_transmit(
-                    code=code,
-                    zone=zone_norm,
-                    action=act_norm,
-                    name=name,
-                    protocol=relay.get("protocol", 1),
-                    bits=relay.get("bits", 24),
-                    delay=relay.get("delay", 320)
-                )
-                if hasattr(self, "rf_manager"):
-                    self.rf_manager.update_relay_state(relay["id"], act_norm)
-                return ok
-
-            # Fallback для стандартних зон без окремого запису реле
-            if zone_norm in ("basement_light", "basement"):
-                if act_norm == "off":
-                    ok = self._send_serial_command("CMD:LIGHT:BASEMENT:OFF")
-                    self.log_event("command", "info", "Вимкнення світла: Підвал", "Надіслано команду вимкнення для зони basement_light")
-                    if hasattr(self, "rf_manager"):
-                        self.rf_manager.log_activity("TX", 15835394, action="off", zone="basement_light", details="Fallback serial command")
-                    return ok
-                else:
-                    return self.rf_transmit(15835393, zone="basement_light", action="on", name="Підвал: Світло")
-
-            elif zone_norm in ("basement_fan", "basement_ventilation"):
-                code = 15835395 if act_norm == "on" else 15835396
-                return self.rf_transmit(code, zone="basement_fan", action=act_norm, name="Підвал: Вентиляція")
-
-            elif zone_norm in ("floor2_kitchen", "kitchen"):
-                code = 15835397 if act_norm == "on" else 15835398
-                return self.rf_transmit(code, zone="floor2_kitchen", action=act_norm, name="2-й поверх: Кімната 1 (Кухня)")
-
-            elif zone_norm in ("floor2_living_room", "living_room"):
-                code = 15835399 if act_norm == "on" else 15835400
-                return self.rf_transmit(code, zone="floor2_living_room", action=act_norm, name="2-й поверх: Кімната 2 (Вітальня)")
-
-            elif zone_norm in ("floor2_light", "floor2"):
-                if act_norm == "off":
-                    ok = self._send_serial_command("CMD:LIGHT:FLOOR2:OFF")
-                    self.log_event("command", "info", "Вимкнення світла: 2-й поверх", "Надіслано команду вимкнення для зони floor2_light")
-                    if hasattr(self, "rf_manager"):
-                        self.rf_manager.log_activity("TX", 15835394, action="off", zone="floor2_light", details="Fallback serial command")
-                    return ok
-                else:
-                    return self.rf_transmit(15835394, zone="floor2_light", action="on", name="2-й поверх: Загальне світло")
-
-            else:
-                self.log_event("command", "warning", f"Невідома зона '{zone}'", f"Виконується дія за замовчуванням: {act_norm}")
-                if act_norm == "off":
-                    self.light_off()
-                    return bool(self.last_command_ok)
+        if zone_norm in ("main_light", "garage", "floor1", "light"):
+            if act_norm == "on":
                 return bool(self.light_on())
+            else:
+                self.light_off()
+                self._send_serial_command("CMD:LIGHT:MAIN:OFF")
+                return bool(self.last_command_ok)
+
+        elif zone_norm in ("main_fan", "garage_fan"):
+            if act_norm == "on":
+                return bool(self.fan_on())
+            else:
+                self.fan_off()
+                return bool(self.last_command_ok)
+
+        elif zone_norm in ("all", "all_lights", "всі", "все"):
+            if act_norm == "off":
+                self.light_off()
+                ok_main = bool(self.last_command_ok)
+                self._send_serial_command("CMD:LIGHT:MAIN:OFF")
+                self._send_serial_command("CMD:LIGHT:BASEMENT:OFF")
+                self._send_serial_command("CMD:LIGHT:FLOOR2:OFF")
+                for z in ("floor2_kitchen", "floor2_living_room"):
+                    if hasattr(self, "rf_manager"):
+                        r = self.rf_manager.get_relay_by_zone(z)
+                        if r:
+                            self.rf_transmit(r["code_off"], zone=z, action="off", name=str(r.get("name") or ""))
+                return ok_main or (self.mode == "mock")
+            else:
+                return bool(self.light_on())
+
+        # Обробка зон через RfManager та радіореле 433 МГц
+        relay = None
+        if hasattr(self, "rf_manager"):
+            relay = self.rf_manager.get_relay_by_zone(zone_norm)
+
+        if relay:
+            code = relay["code_on"] if act_norm == "on" else relay["code_off"]
+            name = str(relay.get("name") or zone_norm)
+            ok = self.rf_transmit(
+                code=code,
+                zone=zone_norm,
+                action=act_norm,
+                name=name,
+                protocol=relay.get("protocol", 1),
+                bits=relay.get("bits", 24),
+                delay=relay.get("delay", 320)
+            )
+            if hasattr(self, "rf_manager"):
+                self.rf_manager.update_relay_state(relay["id"], act_norm)
+            return ok
+
+        # Fallback для стандартних зон без окремого запису реле
+        if zone_norm in ("basement_light", "basement"):
+            if act_norm == "off":
+                ok = self._send_serial_command("CMD:LIGHT:BASEMENT:OFF")
+                self.log_event("command", "info", "Вимкнення світла: Підвал", "Надіслано команду вимкнення для зони basement_light")
+                if hasattr(self, "rf_manager"):
+                    self.rf_manager.log_activity("TX", 15835394, action="off", zone="basement_light", details="Fallback serial command")
+                return ok
+            else:
+                return self.rf_transmit(15835393, zone="basement_light", action="on", name="Підвал: Світло")
+
+        elif zone_norm in ("basement_fan", "basement_ventilation"):
+            code = 15835395 if act_norm == "on" else 15835396
+            return self.rf_transmit(code, zone="basement_fan", action=act_norm, name="Підвал: Вентиляція")
+
+        elif zone_norm in ("floor2_kitchen", "kitchen"):
+            code = 15835397 if act_norm == "on" else 15835398
+            return self.rf_transmit(code, zone="floor2_kitchen", action=act_norm, name="2-й поверх: Кімната 1 (Кухня)")
+
+        elif zone_norm in ("floor2_living_room", "living_room"):
+            code = 15835399 if act_norm == "on" else 15835400
+            return self.rf_transmit(code, zone="floor2_living_room", action=act_norm, name="2-й поверх: Кімната 2 (Вітальня)")
+
+        elif zone_norm in ("floor2_light", "floor2"):
+            if act_norm == "off":
+                ok = self._send_serial_command("CMD:LIGHT:FLOOR2:OFF")
+                self.log_event("command", "info", "Вимкнення світла: 2-й поверх", "Надіслано команду вимкнення для зони floor2_light")
+                if hasattr(self, "rf_manager"):
+                    self.rf_manager.log_activity("TX", 15835394, action="off", zone="floor2_light", details="Fallback serial command")
+                return ok
+            else:
+                return self.rf_transmit(15835394, zone="floor2_light", action="on", name="2-й поверх: Загальне світло")
+
+        else:
+            self.log_event("command", "warning", f"Невідома зона '{zone}'", f"Виконується дія за замовчуванням: {act_norm}")
+            if act_norm == "off":
+                self.light_off()
+                return bool(self.last_command_ok)
+            return bool(self.light_on())
 
     def light_off_zone(self, zone: str) -> bool:
         """

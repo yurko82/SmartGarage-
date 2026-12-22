@@ -37,8 +37,15 @@
 #define MQTT_PASSWORD "YOUR_MQTT_PASSWORD"
 #endif
 
-// --- Розпіновка NodeMCU / Wemos D1 Mini (ESP8266EX) ---
-// CC1101 (SPI + GDO0)
+// --- Розпіновка Wemos D1 Mini (ESP8266EX) — Підвал v1.1 ---
+// Режим підвалу без CC1101: D5 = Реле світла, D6 = PIR датчик руху, A0 = Фоторезистор, D1/D4 = AHT10
+#define ENABLE_CC1101 0
+
+// Реле світла (3-піновий модуль: VCC/GND/IN) та PIR датчик руху (VCC/OUT/GND)
+#define PIN_RELAY_LIGHT 14  // D5
+#define PIN_PIR_MOTION  12  // D6
+
+// CC1101 (резерв, вимкнено при ENABLE_CC1101 == 0)
 #define PIN_CC_SCK   14  // D5
 #define PIN_CC_MISO  12  // D6
 #define PIN_CC_MOSI  13  // D7
@@ -85,6 +92,19 @@ uint32_t bootNonce = 0;
 int lightAdcThreshold = 350;
 int lastLightRaw = 0;
 bool lastBasementLight = false;
+bool relayActiveLow = false;
+bool basementRelayState = false;
+bool basementAutoMode = true;
+bool lastMotionState = false;
+unsigned long lastMotionMs = 0;
+unsigned long motionTimeoutSec = 180;
+int ahtFailCount = 0;
+
+static void applyBasementRelay(bool on) {
+    basementRelayState = on;
+    int level = relayActiveLow ? (on ? LOW : HIGH) : (on ? HIGH : LOW);
+    digitalWrite(PIN_RELAY_LIGHT, level);
+}
 
 struct AckEntry {
     char req_id[48];
@@ -330,6 +350,10 @@ static String buildTelemetryJson() {
     doc["basement_light_raw"] = lastLightRaw;
     doc["basement_light"] = lastBasementLight;
     doc["basement_light_threshold"] = lightAdcThreshold;
+    doc["basement_light_relay"] = basementRelayState;
+    doc["basement_light_mode"] = basementAutoMode ? "auto" : "manual";
+    doc["basement_motion"] = lastMotionState;
+    doc["basement_motion_timeout_sec"] = motionTimeoutSec;
 
     JsonObject fl = doc["floors"].to<JsonObject>();
     JsonObject fb = fl["basement"].to<JsonObject>();
@@ -412,6 +436,34 @@ static void handleCommandText(String cmd) {
         readBasementLightAdc();
         Serial.printf("RESP:{\"status\":\"ok\",\"basement_light_threshold\":%d,\"basement_light_raw\":%d,\"basement_light\":%s}\n",
                       lightAdcThreshold, lastLightRaw, lastBasementLight ? "true" : "false");
+    } else if (cmd.equalsIgnoreCase("CMD:LIGHT:ON") || cmd.equalsIgnoreCase("LIGHT:ON")) {
+        basementAutoMode = false;
+        applyBasementRelay(true);
+        Serial.println("RESP:{\"status\":\"ok\",\"basement_light_relay\":true,\"mode\":\"manual\"}");
+    } else if (cmd.equalsIgnoreCase("CMD:LIGHT:OFF") || cmd.equalsIgnoreCase("LIGHT:OFF")) {
+        basementAutoMode = false;
+        applyBasementRelay(false);
+        Serial.println("RESP:{\"status\":\"ok\",\"basement_light_relay\":false,\"mode\":\"manual\"}");
+    } else if (cmd.equalsIgnoreCase("CMD:LIGHT:TOGGLE") || cmd.equalsIgnoreCase("LIGHT:TOGGLE")) {
+        basementAutoMode = false;
+        applyBasementRelay(!basementRelayState);
+        Serial.printf("RESP:{\"status\":\"ok\",\"basement_light_relay\":%s,\"mode\":\"manual\"}\n",
+                      basementRelayState ? "true" : "false");
+    } else if (cmd.equalsIgnoreCase("CMD:LIGHT:AUTO") || cmd.equalsIgnoreCase("LIGHT:AUTO")) {
+        basementAutoMode = true;
+        Serial.println("RESP:{\"status\":\"ok\",\"mode\":\"auto\"}");
+    } else if (cmd.startsWith("CMD:MOTION_TIMEOUT:") || cmd.startsWith("MOTION_TIMEOUT:")) {
+        int col = cmd.lastIndexOf(':');
+        long sec = (col != -1) ? cmd.substring(col + 1).toInt() : 180;
+        if (sec < 10) sec = 10;
+        if (sec > 3600) sec = 3600;
+        motionTimeoutSec = (unsigned long)sec;
+        Serial.printf("RESP:{\"status\":\"ok\",\"basement_motion_timeout_sec\":%lu}\n", motionTimeoutSec);
+    } else if (cmd.startsWith("CMD:RELAY_INVERT:") || cmd.startsWith("RELAY_INVERT:")) {
+        int col = cmd.lastIndexOf(':');
+        relayActiveLow = (col != -1 && cmd.substring(col + 1).toInt() != 0);
+        applyBasementRelay(basementRelayState);
+        Serial.printf("RESP:{\"status\":\"ok\",\"relay_active_low\":%s}\n", relayActiveLow ? "true" : "false");
     } else if (cmd.startsWith("CMD:RF_SEND:") || cmd.startsWith("RF_SEND:")) {
         int prefixLen = cmd.startsWith("CMD:") ? 12 : 8;
         String args = cmd.substring(prefixLen);
@@ -491,15 +543,24 @@ static void reconnectMqtt() {
 void setup() {
     Serial.begin(115200);
     delay(300);
-    Serial.println("\n[SmartGarage] ESP8266 Basement Node v1.0.0 Starting...");
+    Serial.println("\n[SmartGarage] ESP8266 Basement Node v1.1.0 (Relay + PIR + LDR + AHT10) Starting...");
+
+    pinMode(PIN_RELAY_LIGHT, OUTPUT);
+    applyBasementRelay(false);
+    pinMode(PIN_PIR_MOTION, INPUT);
 
     Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
     ahtAvailable = aht.begin(&Wire);
     Serial.printf("[AHT10] %s (SDA=D1/GPIO%d, SCL=D4/GPIO%d)\n",
                   ahtAvailable ? "Знайдено" : "Не знайдено", PIN_I2C_SDA, PIN_I2C_SCL);
 
+#if ENABLE_CC1101
     configureCC1101();
     enableRfReceive();
+#else
+    cc1101Available = false;
+    Serial.println("[RF433] CC1101 вимкнено (піни D5/D6 зайняті під Реле та PIR).");
+#endif
 
     WiFi.mode(WIFI_STA);
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
@@ -520,6 +581,25 @@ void loop() {
         rfLearningActive = false;
     }
 
+    // Автономне керування світлом підвалу за PIR датчиком руху
+    bool motionNow = (digitalRead(PIN_PIR_MOTION) == HIGH);
+    if (motionNow) {
+        lastMotionMs = now;
+        if (!lastMotionState) {
+            Serial.println("[PIR] Виявлено рух у підвалі!");
+        }
+        if (basementAutoMode && !basementRelayState) {
+            applyBasementRelay(true);
+            Serial.println("[RELAY] Світло підвалу УВІМКНЕНО за рухом (AUTO).");
+        }
+    } else if (basementAutoMode && basementRelayState && lastMotionMs > 0 &&
+               (now - lastMotionMs >= motionTimeoutSec * 1000UL)) {
+        applyBasementRelay(false);
+        Serial.println("[RELAY] Світло підвалу ВИМКНЕНО за таймаутом руху (AUTO).");
+    }
+    lastMotionState = motionNow;
+
+#if ENABLE_CC1101
     if (cc1101Available && (now - lastRxKeepAliveMs >= 10000)) {
         lastRxKeepAliveMs = now;
         uint8_t marc = ccReadStatus(0x35) & 0x1F;
@@ -527,6 +607,7 @@ void loop() {
             enableRfReceive();
         }
     }
+#endif
 
     if (cc1101Available && mySwitch.available()) {
         unsigned long val = mySwitch.getReceivedValue();
