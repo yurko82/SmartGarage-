@@ -33,7 +33,7 @@ public:
     int getLearningRemainingSec() const;
     
     String getDiagnosticsJson();
-    bool isAvailable() const { return cc1101Available; }
+    bool isAvailable() const { return cc1101Available || wl102TxMode; }
     void resetAndConfigure();
 
     void writeRegister(uint8_t addr, uint8_t val);
@@ -43,6 +43,7 @@ private:
     bool autoDetectPins();
 
     bool cc1101Available = false;
+    bool wl102TxMode = false;
     uint8_t pin_sck  = PIN_CC1101_SCK;
     uint8_t pin_miso = PIN_CC1101_MISO;
     uint8_t pin_mosi = PIN_CC1101_MOSI;

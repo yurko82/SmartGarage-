@@ -324,6 +324,16 @@ void RfSubsystem::resetAndConfigure() {
 }
 
 void RfSubsystem::init() {
+#if defined(RF_USE_WL102_TX) && RF_USE_WL102_TX
+    cc1101Available = false;
+    wl102TxMode = true;
+    pin_gdo0 = PIN_WL102_TX;
+    pinMode(pin_gdo0, OUTPUT);
+    digitalWrite(pin_gdo0, LOW);
+    gateCtrl.setLedColor(0, 160, 255);
+    Serial.printf("[WL102] Прямий передавач 433.92 МГц WL102-341 активовано на GPIO %d (TX-only, без CC1101).\n", pin_gdo0);
+    return;
+#endif
     bool ccFound = autoDetectPins();
 
     if (ccFound) {
@@ -331,17 +341,20 @@ void RfSubsystem::init() {
         enableReceive();
         mySwitch.setReceiveTolerance(80);
         cc1101Available = true;
+        wl102TxMode = false;
         gateCtrl.setLedColor(0, 160, 255);
         Serial.printf("[CC1101] Модуль 433.92 МГц налаштовано напряму (CSN=%d, MOSI=%d, SCK=%d, MISO=%d, GDO0=%d).\n",
                       pin_csn, pin_mosi, pin_sck, pin_miso, pin_gdo0);
     } else {
         cc1101Available = false;
+        wl102TxMode = false;
         gateCtrl.setLedColor(40, 0, 0);
         Serial.println("[CC1101] Помилка: CC1101 не відповідає.");
     }
 }
 
 void RfSubsystem::enableReceive() {
+    if (wl102TxMode) return;
     pinMode(pin_gdo0, INPUT);
     bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x0D); // GDO0 = Serial Data Output
     bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x36); // SIDLE
@@ -352,13 +365,32 @@ void RfSubsystem::enableReceive() {
 }
 
 void RfSubsystem::disableReceive() {
+    if (wl102TxMode) return;
     mySwitch.disableReceive();
 }
 
 RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats, unsigned int pulseLength) {
     RfTxResult res;
-    if (!cc1101Available) return res;
     if (pulseLength < 100 || pulseLength > 1000) pulseLength = RF_PULSE_LENGTH;
+
+    if (wl102TxMode) {
+        pinMode(pin_gdo0, OUTPUT);
+        digitalWrite(pin_gdo0, LOW);
+        mySwitch.enableTransmit(pin_gdo0);
+        mySwitch.setProtocol(1, pulseLength);
+        mySwitch.setRepeatTransmit(repeats);
+        mySwitch.send(code, 24);
+        mySwitch.disableTransmit();
+        digitalWrite(pin_gdo0, LOW);
+        res.tx_ok = true;
+        res.tx_state = 0x13;
+        res.rx_restored = false;
+        Serial.printf("[WL102] Сигнал 0x%lX (%lu) надіслано через GPIO %d (повторів=%u, pulse=%u us)\n",
+                      code, code, pin_gdo0, repeats, pulseLength);
+        return res;
+    }
+
+    if (!cc1101Available) return res;
     disableReceive();
     pinMode(pin_gdo0, INPUT);
 
@@ -416,6 +448,11 @@ void RfSubsystem::transmitLight(bool state) {
 }
 
 void RfSubsystem::setCarrier(bool enable) {
+    if (wl102TxMode) {
+        pinMode(pin_gdo0, OUTPUT);
+        digitalWrite(pin_gdo0, enable ? HIGH : LOW);
+        return;
+    }
     if (!cc1101Available) return;
     disableReceive();
     if (enable) {
@@ -465,6 +502,14 @@ int RfSubsystem::getLearningRemainingSec() const {
 }
 
 String RfSubsystem::getDiagnosticsJson() {
+    if (wl102TxMode) {
+        char buf[220];
+        snprintf(buf, sizeof(buf),
+                 "{\"diag\":\"wl102_tx\",\"ver\":\"WL102-341\",\"marc\":19,\"rssi\":0,\"gdo0\":%d,\"gdo0_pin\":%d,\"gdo0_wire\":1,\"edges\":0,\"mode\":\"tx_only\"}",
+                 digitalRead(pin_gdo0), (int)pin_gdo0);
+        return String(buf);
+    }
+
     // Ігноруємо переривання GDO0 на час SPI-читання без detachInterrupt (щоб не ламати ISR ESP32-S3)
     g_ignore_rf_irq = true;
 

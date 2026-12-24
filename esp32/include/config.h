@@ -85,6 +85,10 @@ const uint8_t DEFAULT_MODEM_BSSID[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 #define PIN_CC1101_CSN   10
 #define PIN_CC1101_GDO0  7
 
+// Прямий передавач 433.92 МГц WL102-341 / FS1000A (DATA -> GPIO 10, GND -> GND, VCC -> 5V для FS1000A / 3.3V для WL102)
+#define RF_USE_WL102_TX  1
+#define PIN_WL102_TX     10
+
 #ifndef PIN_RGB_LED
   #ifdef RGB_BUILTIN
     #define PIN_RGB_LED RGB_BUILTIN
