@@ -10,6 +10,8 @@ Smart Garage - ElevenLabs Flash/Turbo TTS Provider Adapter
 """
 
 import logging
+import os
+import re
 import time
 from typing import Any, Dict, List, Optional
 
@@ -31,6 +33,19 @@ from server.tts.base import (
 logger = logging.getLogger("ElevenLabsTTSProvider")
 
 ELEVENLABS_API_BASE = "https://api.elevenlabs.io"
+
+# Очищаємо маркдаун та службові символи, щоб голос не звучав «роботизовано»
+_MARKDOWN_CLEAN_RE = re.compile(r"[`*_#~]+")
+_BULLET_PREFIX_RE = re.compile(r"(?m)^\s*[-•]\s+")
+_MULTISPACE_RE = re.compile(r"\s+")
+
+
+def _clean_text_for_tts(text: str) -> str:
+    """Готує текст до живого озвучення, прибираючи маркдаун і зайві символи."""
+    cleaned = _BULLET_PREFIX_RE.sub("", text)
+    cleaned = _MARKDOWN_CLEAN_RE.sub("", cleaned)
+    cleaned = _MULTISPACE_RE.sub(" ", cleaned).strip()
+    return cleaned or text.strip()
 
 
 class ElevenLabsTTSProvider(TTSProvider):
@@ -141,16 +156,21 @@ class ElevenLabsTTSProvider(TTSProvider):
         params = {"output_format": kwargs.get("output_format", "mp3_44100_128")}
         headers = self._get_headers()
 
+        env_model = (os.getenv("ELEVENLABS_MODEL") or "").strip()
+        model_id = kwargs.get("model") or env_model or self.model
+        spoken_text = _clean_text_for_tts(text)
+
         payload = {
-            "text": text,
-            "model_id": kwargs.get("model", self.model),
+            "text": spoken_text,
+            "model_id": model_id,
             "voice_settings": kwargs.get(
                 "voice_settings",
                 {
-                    "stability": 0.5,
-                    "similarity_boost": 0.75,
-                    "style": 0.0,
+                    "stability": 0.35,
+                    "similarity_boost": 0.78,
+                    "style": 0.55,
                     "use_speaker_boost": True,
+                    "speed": 1.05,
                 },
             ),
         }

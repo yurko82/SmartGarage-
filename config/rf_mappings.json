@@ -57,6 +57,19 @@
       "delay": 332,
       "created_at": 1797694203.5456202,
       "last_triggered": null
+    },
+    "3637538": {
+      "code": 3637538,
+      "hex": "0x378122",
+      "name": "Кнопка 0x378122 (Кухня 2-й поверх)",
+      "zone": "floor2_kitchen",
+      "action": "off",
+      "enabled": true,
+      "protocol": 1,
+      "bits": 24,
+      "delay": 332,
+      "created_at": 1797694203.547227,
+      "last_triggered": null
     }
   },
   "pending_mappings": {
@@ -106,13 +119,13 @@
       "id": "relay_floor2_kitchen",
       "name": "2-й поверх: Кімната 1 (Кухня)",
       "zone": "floor2_kitchen",
-      "code_on": 15835397,
-      "code_off": 15835398,
-      "code_on_hex": "0xF1A105",
-      "code_off_hex": "0xF1A106",
+      "code_on": 3637538,
+      "code_off": 3637538,
+      "code_on_hex": "0x378122",
+      "code_off_hex": "0x378122",
       "protocol": 1,
       "bits": 24,
-      "delay": 320,
+      "delay": 332,
       "enabled": true,
       "created_at": 1795962740.3433902,
       "last_switched": null,

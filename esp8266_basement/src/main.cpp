@@ -38,8 +38,9 @@
 #endif
 
 // --- Розпіновка Wemos D1 Mini (ESP8266EX) — Підвал v1.1 ---
-// Режим підвалу без CC1101: D5 = Реле світла, D6 = PIR датчик руху, A0 = Фоторезистор, D1/D4 = AHT10
+// Режим підвалу без CC1101: D5 = Реле світла, D6 = PIR датчик руху, A0 = Фоторезистор, D1/D4 = AHT10, D2 = RX 433 МГц
 #define ENABLE_CC1101 0
+#define ENABLE_SIMPLE_RF_RX 1
 
 // Реле світла (3-піновий модуль: VCC/GND/IN) та PIR датчик руху (VCC/OUT/GND)
 #define PIN_RELAY_LIGHT 14  // D5
@@ -557,6 +558,12 @@ void setup() {
 #if ENABLE_CC1101
     configureCC1101();
     enableRfReceive();
+#elif ENABLE_SIMPLE_RF_RX
+    cc1101Available = false;
+    pinMode(PIN_CC_GDO0, INPUT);
+    mySwitch.setReceiveTolerance(60);
+    mySwitch.enableReceive(digitalPinToInterrupt(PIN_CC_GDO0));
+    Serial.printf("[RF433] Простий приймач 433.92 МГц активовано на D2/GPIO%d (без CC1101).\n", PIN_CC_GDO0);
 #else
     cc1101Available = false;
     Serial.println("[RF433] CC1101 вимкнено (піни D5/D6 зайняті під Реле та PIR).");
@@ -609,7 +616,7 @@ void loop() {
     }
 #endif
 
-    if (cc1101Available && mySwitch.available()) {
+    if ((cc1101Available || ENABLE_SIMPLE_RF_RX) && mySwitch.available()) {
         unsigned long val = mySwitch.getReceivedValue();
         unsigned int bits = mySwitch.getReceivedBitlength();
         unsigned int proto = mySwitch.getReceivedProtocol();
@@ -617,19 +624,18 @@ void loop() {
         mySwitch.resetAvailable();
 
         if (val != 0 && (bits == 20 || bits == 24 || bits == 32)) {
-            Serial.printf("[RF_RX] Код: %lu (0x%lX) | Біти: %u | Протокол: %u | Затримка: %u\n",
+            Serial.printf("[D1_RF_RX] Код: %lu (0x%lX) | Біти: %u | Протокол: %u | Затримка: %u\n",
                           val, val, bits, proto, delayVal);
             if (rfLearningActive) {
                 Serial.printf("[RF_LEARN] {\"code\":%lu,\"hex\":\"0x%lX\",\"bits\":%u,\"proto\":%u,\"delay\":%u}\n",
                               val, val, bits, proto, delayVal);
             }
             if (mqttClient.connected()) {
-                char buf[160];
+                char buf[180];
                 snprintf(buf, sizeof(buf),
-                         "{\"v\":1,\"code\":%lu,\"hex\":\"0x%lX\",\"bits\":%u,\"protocol\":%u,\"bit_length\":%u,\"pulse_length\":%u,\"delay\":%u}",
+                         "{\"v\":1,\"node\":\"esp8266_basement\",\"code\":%lu,\"hex\":\"0x%lX\",\"bits\":%u,\"protocol\":%u,\"bit_length\":%u,\"pulse_length\":%u,\"delay\":%u}",
                          val, val, bits, proto, bits, delayVal, delayVal);
-                mqttClient.publish(TOPIC_RF_RX, buf, false);
-                mqttClient.publish(TOPIC_RF_EVENT, buf, false);
+                mqttClient.publish("smartgarage/basement/rf_rx", buf, false);
             }
         }
     }

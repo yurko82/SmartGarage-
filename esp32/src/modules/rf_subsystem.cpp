@@ -328,10 +328,18 @@ void RfSubsystem::init() {
     cc1101Available = false;
     wl102TxMode = true;
     pin_gdo0 = PIN_WL102_TX;
+    pin_miso = PIN_RF_RX_SIMPLE;
     pinMode(pin_gdo0, OUTPUT);
     digitalWrite(pin_gdo0, LOW);
+#if defined(RF_ENABLE_SIMPLE_RX) && RF_ENABLE_SIMPLE_RX
+    pinMode(pin_miso, INPUT);
+    mySwitch.setReceiveTolerance(60);
+    enableReceive();
+    Serial.printf("[WL102] Прямий передавач 433.92 МГц (GPIO %d) + приймач (GPIO %d) активовано (без CC1101).\n", pin_gdo0, pin_miso);
+#else
+    Serial.printf("[WL102] Прямий передавач 433.92 МГц (GPIO %d) активовано (TX-only, RX на D1 Mini).\n", pin_gdo0);
+#endif
     gateCtrl.setLedColor(0, 160, 255);
-    Serial.printf("[WL102] Прямий передавач 433.92 МГц WL102-341 активовано на GPIO %d (TX-only, без CC1101).\n", pin_gdo0);
     return;
 #endif
     bool ccFound = autoDetectPins();
@@ -354,7 +362,13 @@ void RfSubsystem::init() {
 }
 
 void RfSubsystem::enableReceive() {
-    if (wl102TxMode) return;
+    if (wl102TxMode) {
+#if defined(RF_ENABLE_SIMPLE_RX) && RF_ENABLE_SIMPLE_RX
+        pinMode(pin_miso, INPUT);
+        mySwitch.enableReceive(digitalPinToInterrupt(pin_miso));
+#endif
+        return;
+    }
     pinMode(pin_gdo0, INPUT);
     bitbangWrite(pin_csn, pin_sck, pin_mosi, pin_miso, 0x02, 0x0D); // GDO0 = Serial Data Output
     bitbangStrobe(pin_csn, pin_sck, pin_mosi, pin_miso, 0x36); // SIDLE
@@ -365,7 +379,6 @@ void RfSubsystem::enableReceive() {
 }
 
 void RfSubsystem::disableReceive() {
-    if (wl102TxMode) return;
     mySwitch.disableReceive();
 }
 
@@ -374,6 +387,7 @@ RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats, u
     if (pulseLength < 100 || pulseLength > 1000) pulseLength = RF_PULSE_LENGTH;
 
     if (wl102TxMode) {
+        disableReceive();
         pinMode(pin_gdo0, OUTPUT);
         digitalWrite(pin_gdo0, LOW);
         mySwitch.enableTransmit(pin_gdo0);
@@ -382,11 +396,12 @@ RfTxResult RfSubsystem::transmitCode(unsigned long code, unsigned int repeats, u
         mySwitch.send(code, 24);
         mySwitch.disableTransmit();
         digitalWrite(pin_gdo0, LOW);
+        enableReceive();
         res.tx_ok = true;
         res.tx_state = 0x13;
-        res.rx_restored = false;
-        Serial.printf("[WL102] Сигнал 0x%lX (%lu) надіслано через GPIO %d (повторів=%u, pulse=%u us)\n",
-                      code, code, pin_gdo0, repeats, pulseLength);
+        res.rx_restored = true;
+        Serial.printf("[WL102] Сигнал 0x%lX (%lu) надіслано через GPIO %d (повторів=%u, pulse=%u us, rx_pin=%d)\n",
+                      code, code, pin_gdo0, repeats, pulseLength, pin_miso);
         return res;
     }
 
@@ -503,10 +518,10 @@ int RfSubsystem::getLearningRemainingSec() const {
 
 String RfSubsystem::getDiagnosticsJson() {
     if (wl102TxMode) {
-        char buf[220];
+        char buf[260];
         snprintf(buf, sizeof(buf),
-                 "{\"diag\":\"wl102_tx\",\"ver\":\"WL102-341\",\"marc\":19,\"rssi\":0,\"gdo0\":%d,\"gdo0_pin\":%d,\"gdo0_wire\":1,\"edges\":0,\"mode\":\"tx_only\"}",
-                 digitalRead(pin_gdo0), (int)pin_gdo0);
+                 "{\"diag\":\"wl102_tx\",\"ver\":\"FS1000A+RX\",\"marc\":13,\"rssi\":0,\"gdo0\":%d,\"gdo0_pin\":%d,\"rx_pin\":%d,\"gdo0_wire\":1,\"edges\":0,\"mode\":\"tx_rx_simple\"}",
+                 digitalRead(pin_miso), (int)pin_gdo0, (int)pin_miso);
         return String(buf);
     }
 
@@ -594,10 +609,10 @@ void RfSubsystem::update() {
         Serial.println("[RF_LEARN] Режим навчання завершено (таймаут).");
     }
 
-    if (!cc1101Available) return;
+    if (!cc1101Available && !wl102TxMode) return;
 
-    // 3. Захист від виходу з RX (IDLE/OVERFLOW/UNDERFLOW) раз на 10 сек
-    if (!rfPairingActive && (now - lastRxKeepAlive >= 10000)) {
+    // 3. Захист від виходу з RX (IDLE/OVERFLOW/UNDERFLOW) раз на 10 сек (тільки для CC1101)
+    if (cc1101Available && !rfPairingActive && (now - lastRxKeepAlive >= 10000)) {
         lastRxKeepAlive = now;
         g_ignore_rf_irq = true;
         byte marc = bitbangReadStatus(pin_csn, pin_sck, pin_mosi, pin_miso, 0x35) & 0x1F;

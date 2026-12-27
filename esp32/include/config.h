@@ -86,8 +86,11 @@ const uint8_t DEFAULT_MODEM_BSSID[6] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
 #define PIN_CC1101_GDO0  7
 
 // Прямий передавач 433.92 МГц WL102-341 / FS1000A (DATA -> GPIO 10, GND -> GND, VCC -> 5V для FS1000A / 3.3V для WL102)
+// Приймач 433.92 МГц перенесено на окрему плату D1 Mini (D2/GPIO4), тому на ESP32-S3 RX вимкнено (0)
 #define RF_USE_WL102_TX  1
 #define PIN_WL102_TX     10
+#define RF_ENABLE_SIMPLE_RX 0
+#define PIN_RF_RX_SIMPLE 13
 
 #ifndef PIN_RGB_LED
   #ifdef RGB_BUILTIN

@@ -1479,20 +1479,30 @@ class ESP32Controller:
             return ok
 
     def rf_learn_start(self, duration_sec: int = 600) -> bool:
-        """Запуск окремого діагностичного режиму навчання 433 МГц."""
+        """Запуск окремого діагностичного режиму навчання 433 МГц (Serial або MQTT)."""
         with self._lock:
             if hasattr(self, "rf_manager"):
                 self.rf_manager.start_learning(duration_sec)
-            ok = self._send_serial_command(f"CMD:RF_LEARN:START:{duration_sec}")
+            cmd = f"CMD:RF_LEARN:START:{duration_sec}"
+            ok = False
+            if self._can_use_mqtt() and self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", cmd):
+                ok = True
+            else:
+                ok = self._send_serial_command(cmd)
             self.log_event("rf", "info", "Режим навчання 433 МГц", f"Запущено режим навчання на {duration_sec} сек")
             return ok
 
     def rf_learn_stop(self) -> bool:
-        """Зупинка режиму навчання 433 МГц."""
+        """Зупинка режиму навчання 433 МГц (Serial або MQTT)."""
         with self._lock:
             if hasattr(self, "rf_manager"):
                 self.rf_manager.stop_learning()
-            ok = self._send_serial_command("CMD:RF_LEARN:STOP")
+            cmd = "CMD:RF_LEARN:STOP"
+            ok = False
+            if self._can_use_mqtt() and self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/command", cmd):
+                ok = True
+            else:
+                ok = self._send_serial_command(cmd)
             self.log_event("rf", "info", "Режим навчання 433 МГц", "Зупинено режим навчання")
             return ok
 
