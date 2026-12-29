@@ -382,7 +382,7 @@
                                             </span>
                                             <div class="lighting-row-meta">
                                                 <span class="lighting-row-name">Світло · підвал</span>
-                                                <span class="lighting-row-sub" id="ovStatusBasement">Статус: очікує реле</span>
+                                                <span class="lighting-row-sub" id="ovStatusBasement">Вимкнено</span>
                                             </div>
                                         </div>
                                         <button type="button" class="hud-toggle" id="ovToggleBasement" role="switch" aria-checked="false" aria-label="Перемкнути світло у підвалі">
@@ -393,14 +393,14 @@
                                     <div class="lighting-row">
                                         <div class="lighting-row-left">
                                             <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true">
-                                                <svg viewBox="0 0 24 24"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
+                                                <svg viewBox="0 0 24 24"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>
                                             </span>
                                             <div class="lighting-row-meta">
-                                                <span class="lighting-row-name">Світло · 2-й поверх</span>
-                                                <span class="lighting-row-sub" id="ovStatusFloor2">Статус: очікує реле</span>
+                                                <span class="lighting-row-name">Вентиляція · підвал</span>
+                                                <span class="lighting-row-sub" id="ovStatusFan">Вимкнено</span>
                                             </div>
                                         </div>
-                                        <button type="button" class="hud-toggle" id="ovToggleFloor2" role="switch" aria-checked="false" aria-label="Перемкнути світло на 2-му поверсі">
+                                        <button type="button" class="hud-toggle" id="ovToggleFan" role="switch" aria-checked="false" aria-label="Перемкнути вентиляцію у підвалі">
                                             <span class="hud-toggle-thumb"></span>
                                         </button>
                                     </div>
@@ -408,14 +408,29 @@
                                     <div class="lighting-row">
                                         <div class="lighting-row-left">
                                             <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true">
-                                                <svg viewBox="0 0 24 24"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>
+                                                <svg viewBox="0 0 24 24"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z"/></svg>
                                             </span>
                                             <div class="lighting-row-meta">
-                                                <span class="lighting-row-name">Вентиляція</span>
-                                                <span class="lighting-row-sub" id="ovStatusFan">гараж</span>
+                                                <span class="lighting-row-name">Світло · кухня (2П)</span>
+                                                <span class="lighting-row-sub" id="ovStatusKitchen">Вимкнено</span>
                                             </div>
                                         </div>
-                                        <button type="button" class="hud-toggle" id="ovToggleFan" role="switch" aria-checked="false" aria-label="Перемкнути вентиляцію гаража">
+                                        <button type="button" class="hud-toggle" id="ovToggleKitchen" role="switch" aria-checked="false" aria-label="Перемкнути світло на кухні (2-й поверх)">
+                                            <span class="hud-toggle-thumb"></span>
+                                        </button>
+                                    </div>
+
+                                    <div class="lighting-row">
+                                        <div class="lighting-row-left">
+                                            <span class="hex-badge hex-badge-cyan hex-badge-sm" aria-hidden="true">
+                                                <svg viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="7" rx="2"/><path d="M5 11V8a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v3"/></svg>
+                                            </span>
+                                            <div class="lighting-row-meta">
+                                                <span class="lighting-row-name">Світло · вітальня (2П)</span>
+                                                <span class="lighting-row-sub" id="ovStatusLivingRoom">Вимкнено</span>
+                                            </div>
+                                        </div>
+                                        <button type="button" class="hud-toggle" id="ovToggleLivingRoom" role="switch" aria-checked="false" aria-label="Перемкнути світло у вітальні (2-й поверх)">
                                             <span class="hud-toggle-thumb"></span>
                                         </button>
                                     </div>

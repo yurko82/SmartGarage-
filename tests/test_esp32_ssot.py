@@ -268,6 +268,7 @@ def test_mqtt_rf_rx_calls_process_rf_event_and_triggers_zone_off(tmp_path: Path)
 
 def test_rf_transmit_over_mqtt_does_not_fake_hardware_tx_state():
     ctrl = ESP32Controller(mode="http")
+    ctrl._rf_ack_timeout_sec = 0.1
     try:
         mock_mqtt = MagicMock()
         mock_mqtt.is_connected.return_value = True
@@ -278,11 +279,14 @@ def test_rf_transmit_over_mqtt_does_not_fake_hardware_tx_state():
         ctrl._esp32_mqtt_online = True
 
         ok = ctrl.rf_transmit(15835393, zone="basement_light", action="off")
-        assert ok is True
+        assert ok is False
         assert ctrl.last_rf_tx_result is not None
-        assert ctrl.last_rf_tx_result["status"] == "pending_mqtt"
+        assert ctrl.last_rf_tx_result["status"] == "timeout_unknown"
+        assert ctrl.last_rf_tx_result["delivery_status"] == "timeout_unknown"
+        assert ctrl.last_rf_tx_result["tx_ok"] is False
         assert ctrl.last_rf_tx_result["tx_state"] is None
         assert ctrl.last_rf_tx_result["rx_restored"] is None
+        assert ctrl.last_rf_tx_result["relay_state_confirmed"] is False
     finally:
         ctrl.close()
 

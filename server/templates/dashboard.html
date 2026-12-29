@@ -416,21 +416,39 @@
                         </div>
 
                         <div class="tiles-row tiles-row-lg">
-                            <!-- Main Light Tile -->
-                            <div class="touch-tile" id="tileLight" role="button" tabindex="0" aria-label="Головне світло: перемкнути">
+                            <!-- Basement Light Tile -->
+                            <div class="touch-tile" id="tileZoneBasementLight" data-zone="basement_light" role="button" tabindex="0" aria-label="Світло у підвалі: перемкнути">
                                 <div class="tile-icon-box">💡</div>
                                 <div>
-                                    <div class="tile-label">Головне світло</div>
-                                    <div class="tile-status" id="statusLight">Очікує реле</div>
+                                    <div class="tile-label">Світло · підвал</div>
+                                    <div class="tile-status" id="statusZoneBasementLight">Вимкнено</div>
                                 </div>
                             </div>
 
-                            <!-- Fan / Ventilation Tile -->
-                            <div class="touch-tile" id="tileFan" role="button" tabindex="0" aria-label="Вентиляція: перемкнути">
+                            <!-- Basement Fan / Ventilation Tile -->
+                            <div class="touch-tile" id="tileZoneBasementFan" data-zone="basement_fan" role="button" tabindex="0" aria-label="Вентиляція у підвалі: перемкнути">
                                 <div class="tile-icon-box">💨</div>
                                 <div>
-                                    <div class="tile-label">Вентиляція</div>
-                                    <div class="tile-status" id="statusFan">Очікує реле</div>
+                                    <div class="tile-label">Вентиляція · підвал</div>
+                                    <div class="tile-status" id="statusZoneBasementFan">Вимкнено</div>
+                                </div>
+                            </div>
+
+                            <!-- Floor 2 Kitchen Tile -->
+                            <div class="touch-tile" id="tileZoneKitchen" data-zone="floor2_kitchen" role="button" tabindex="0" aria-label="Світло на кухні (2-й поверх): перемкнути">
+                                <div class="tile-icon-box">🍳</div>
+                                <div>
+                                    <div class="tile-label">Світло · кухня (2П)</div>
+                                    <div class="tile-status" id="statusZoneKitchen">Вимкнено</div>
+                                </div>
+                            </div>
+
+                            <!-- Floor 2 Living Room Tile -->
+                            <div class="touch-tile" id="tileZoneLivingRoom" data-zone="floor2_living_room" role="button" tabindex="0" aria-label="Світло у вітальні (2-й поверх): перемкнути">
+                                <div class="tile-icon-box">🛋️</div>
+                                <div>
+                                    <div class="tile-label">Світло · вітальня (2П)</div>
+                                    <div class="tile-status" id="statusZoneLivingRoom">Вимкнено</div>
                                 </div>
                             </div>
                         </div>

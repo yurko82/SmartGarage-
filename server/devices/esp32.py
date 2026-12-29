@@ -175,6 +175,32 @@ class ESP32Controller:
             "last_successful_poll": None,
         }
 
+        # Розділений стан незалежних MQTT-вузлів (не змішує D1 Mini з ESP32)
+        self.nodes: dict[str, dict[str, Any]] = {
+            "esp32": {
+                "online": False,
+                "transport": "none",
+                "wifi_ip": self.host,
+                "wifi_rssi": None,
+                "uptime_sec": None,
+                "last_seen": None,
+            },
+            "esp8266_basement": {
+                "online": False,
+                "transport": "none",
+                "wifi_ip": None,
+                "wifi_rssi": None,
+                "uptime_sec": None,
+                "last_seen": None,
+                "basement_light": None,
+                "basement_light_raw": None,
+                "basement_light_relay": None,
+                "basement_light_mode": None,
+                "basement_motion": None,
+            },
+        }
+        self._rf_ack_timeout_sec: float = 2.5
+
         # Стан пристрою
         self.state: dict[str, Any] = {
             "online": False,
@@ -238,16 +264,146 @@ class ESP32Controller:
             if event_type == "rf" or status in ("warning", "error"):
                 logger.info("[%s] %s: %s", event_type.upper(), title, message)
 
+    def _handle_rf_rx_payload(self, topic: str, payload: str, source_node: str = "esp32") -> dict[str, Any]:
+        """Валідує й передає вхідний 433 МГц RX payload (включно з 20/22/24/32-бітними кодами) у RfManager."""
+        if not payload:
+            self.log_event("rf", "warning", "Порожній RF RX payload", f"Топік: {topic}", {"topic": topic, "node": source_node})
+            return {"status": "rejected", "reason": "empty_payload"}
+        try:
+            rf_data = json.loads(payload)
+        except Exception as e:
+            self.log_event("rf", "warning", "Некоректний JSON у RF RX", f"Топік: {topic}: {e}", {"topic": topic, "node": source_node})
+            return {"status": "rejected", "reason": "invalid_json"}
+        if not isinstance(rf_data, dict):
+            return {"status": "rejected", "reason": "payload_not_object"}
+
+        try:
+            code = int(rf_data.get("code", 0))
+            bits = int(rf_data.get("bit_length", rf_data.get("bits", 0)))
+            proto = int(rf_data.get("protocol", rf_data.get("proto", 1)))
+            delay = int(rf_data.get("pulse_length", rf_data.get("delay", 0)))
+        except (TypeError, ValueError):
+            self.log_event("rf", "warning", "Некоректні числові поля RF RX", f"Топік: {topic}", {"topic": topic, "node": source_node})
+            return {"status": "rejected", "reason": "invalid_fields"}
+
+        if code <= 0 or bits <= 0 or delay < 0:
+            self.log_event("rf", "warning", "Відхилено некоректний RF RX сигнал", f"code={code}, bits={bits}, delay={delay}", {"topic": topic, "node": source_node})
+            return {"status": "rejected", "reason": "out_of_range"}
+
+        if not (hasattr(self, "rf_manager") and self.rf_manager):
+            return {"status": "ignored", "reason": "no_rf_manager"}
+
+        hex_val = rf_data.get("hex") or hex(code).upper().replace("X", "x")
+        rf_info = {
+            "code": code,
+            "hex": hex_val,
+            "bits": bits,
+            "bit_length": bits,
+            "protocol": proto,
+            "delay": delay if delay > 0 else 320,
+            "pulse_length": delay if delay > 0 else 320,
+            "timestamp": time.time(),
+            "mode": "mqtt",
+            "node": rf_data.get("node") or source_node,
+        }
+        with self._lock:
+            self.state["last_rf_sniffed"] = rf_info
+        res = self.rf_manager.process_rf_event(rf_info, callback_zone_off=self.light_off_zone)
+        log_msg = f"Код: {code} ({hex_val}) | Біти: {bits} | Протокол: {proto} | Затримка: {rf_info['delay']} мкс | Вузол: {rf_info['node']}"
+        if res.get("status") == "executed":
+            self.log_event("rf", "success", f"💡 Вимкнено {res.get('zone')} за RF-кнопкою (MQTT)!", log_msg, rf_info)
+        elif res.get("status") == "learning":
+            self.log_event("rf", "info", "📡 Захоплено сигнал у режимі навчання (MQTT)", log_msg, rf_info)
+        elif res.get("status") != "deduplicated":
+            self.log_event("rf", "info", "📡 Перехоплено 433 МГц радіосигнал (MQTT)", log_msg, rf_info)
+        return res
+
+    def _merge_basement_telemetry(self, data: dict[str, Any]) -> None:
+        """Оновлює лише стан вузла esp8266_basement і безпечно домішує поверх basement без втрати інших поверхів."""
+        now = time.time()
+        with self._lock:
+            node = self.nodes.setdefault("esp8266_basement", {})
+            node["online"] = True
+            node["transport"] = "mqtt"
+            node["last_seen"] = now
+            for field in (
+                "wifi_ip",
+                "wifi_rssi",
+                "uptime_sec",
+                "basement_light",
+                "basement_light_raw",
+                "basement_light_relay",
+                "basement_light_mode",
+                "basement_motion",
+                "basement_motion_timeout_sec",
+            ):
+                if field in data and data[field] is not None:
+                    node[field] = data[field]
+            self.state["nodes"] = {k: dict(v) for k, v in self.nodes.items()}
+
+            # Домішуємо дані підвального датчика лише якщо вони валідні й не затирають інші поверхи
+            floors_in = data.get("floors")
+            if isinstance(floors_in, dict) and isinstance(floors_in.get("basement"), dict):
+                fb = floors_in["basement"]
+                if fb.get("online") and fb.get("temperature") is not None:
+                    floors = self.state.setdefault("floors", {})
+                    existing = dict(floors.get("basement") or {})
+                    existing.update({k: v for k, v in fb.items() if v is not None})
+                    floors["basement"] = existing
+
     def _handle_mqtt_message(self, topic: str, payload: str, topic_prefix: str | None = None) -> None:
-        """Обробка вхідного MQTT-повідомлення від ESP32."""
+        """Обробка вхідного MQTT-повідомлення з чітким розділенням вузлів ESP32 та ESP8266 Basement."""
         prefix = topic_prefix or self.mqtt_topic_prefix or "smartgarage"
         try:
             payload = (payload or "").strip()
-            if topic == f"{prefix}/esp32/status":
+            # --- 1. Окремий namespace вузла підвалу: {prefix}/esp8266_basement/* ---
+            if topic == f"{prefix}/esp8266_basement/status":
+                is_online = (payload.lower() == "online")
+                with self._lock:
+                    node = self.nodes.setdefault("esp8266_basement", {})
+                    was_online = bool(node.get("online", False))
+                    node["online"] = is_online
+                    if is_online:
+                        node["transport"] = "mqtt"
+                        node["last_seen"] = time.time()
+                    elif node.get("transport") == "mqtt":
+                        node["transport"] = "none"
+                    self.state["nodes"] = {k: dict(v) for k, v in self.nodes.items()}
+                if is_online and not was_online:
+                    self.log_event("connection", "success", "ESP8266 Basement онлайн (MQTT)", "Вузол підвалу підключився", {"topic": topic})
+                elif not is_online and was_online:
+                    self.log_event("connection", "warning", "ESP8266 Basement офлайн (MQTT LWT)", "Втрачено зв'язок з вузлом підвалу", {"topic": topic})
+            elif topic == f"{prefix}/esp8266_basement/telemetry":
+                data = json.loads(payload)
+                if isinstance(data, dict):
+                    self._merge_basement_telemetry(data)
+            elif topic == f"{prefix}/esp8266_basement/rf/rx":
+                self._handle_rf_rx_payload(topic, payload, source_node="esp8266_basement")
+            elif topic == f"{prefix}/esp8266_basement/ack":
+                # ACK вузла підвалу зберігається лише для esp8266_basement і НЕ підтверджує команди ESP32 RF TX
+                try:
+                    ack_data = json.loads(payload)
+                    if isinstance(ack_data, dict):
+                        with self._lock:
+                            node = self.nodes.setdefault("esp8266_basement", {})
+                            node["last_ack"] = ack_data
+                            self.state["nodes"] = {k: dict(v) for k, v in self.nodes.items()}
+                except Exception as e:
+                    logger.debug("Error handling esp8266_basement ACK: %s", e)
+            # --- 2. Основний вузол ESP32: {prefix}/esp32/* ---
+            elif topic == f"{prefix}/esp32/status":
                 is_online = (payload.lower() == "online")
                 self._esp32_mqtt_online = is_online
                 with self._lock:
                     was_online = self.state.get("online", False)
+                    node = self.nodes.setdefault("esp32", {})
+                    node["online"] = is_online
+                    if is_online:
+                        node["transport"] = "mqtt"
+                        node["last_seen"] = time.time()
+                    elif node.get("transport") == "mqtt":
+                        node["transport"] = "none"
+                    self.state["nodes"] = {k: dict(v) for k, v in self.nodes.items()}
                     # Не вимикаємо статус, якщо контролер активно працює через USB Serial
                     if not is_online and (self._serial and self._serial.is_open):
                         pass
@@ -263,55 +419,55 @@ class ESP32Controller:
                 elif not is_online and was_online and not (self._serial and self._serial.is_open):
                     self.log_event("connection", "warning", "ESP32 офлайн (MQTT LWT)", "Брокер зафіксував втрату зв'язку з ESP32", {"topic": topic})
             elif topic == f"{prefix}/esp32/telemetry":
-                self._esp32_mqtt_online = True
                 data = json.loads(payload)
-                self.update_from_webhook(data, transport="mqtt")
+                if isinstance(data, dict):
+                    # Захист від старого/чужого payload вузла підвалу, якщо він випадково потрапив у спільний топік
+                    if str(data.get("node") or "").strip().lower() == "esp8266_basement":
+                        self._merge_basement_telemetry(data)
+                        return
+                    self._esp32_mqtt_online = True
+                    with self._lock:
+                        node = self.nodes.setdefault("esp32", {})
+                        node["online"] = True
+                        node["transport"] = "mqtt"
+                        node["last_seen"] = time.time()
+                        for f in ("wifi_ip", "wifi_rssi", "uptime_sec"):
+                            if f in data and data[f] is not None:
+                                node[f] = data[f]
+                        self.state["nodes"] = {k: dict(v) for k, v in self.nodes.items()}
+                    self.update_from_webhook(data, transport="mqtt")
             elif topic in (f"{prefix}/rf/rx", f"{prefix}/esp32/rf/event"):
-                try:
-                    rf_data = json.loads(payload)
-                    code = int(rf_data.get("code", 0))
-                    bits = int(rf_data.get("bit_length", rf_data.get("bits", 24)))
-                    proto = int(rf_data.get("protocol", rf_data.get("proto", 1)))
-                    delay = int(rf_data.get("pulse_length", rf_data.get("delay", 320)))
-                    if code > 0 and hasattr(self, "rf_manager") and self.rf_manager:
-                        hex_val = rf_data.get("hex") or hex(code).upper().replace("X", "x")
-                        rf_info = {
-                            "code": code,
-                            "hex": hex_val,
-                            "bits": bits,
-                            "protocol": proto,
-                            "delay": delay,
-                            "timestamp": time.time(),
-                            "mode": "mqtt",
-                        }
-                        with self._lock:
-                            self.state["last_rf_sniffed"] = rf_info
-                        res = self.rf_manager.process_rf_event(rf_info, callback_zone_off=self.light_off_zone)
-                        log_msg = f"Код: {code} ({hex_val}) | Біти: {bits} | Протокол: {proto} | Затримка: {delay} мкс"
-                        if res.get("status") == "executed":
-                            self.log_event("rf", "success", f"💡 Вимкнено {res.get('zone')} за RF-кнопкою (MQTT)!", log_msg, rf_info)
-                        elif res.get("status") == "learning":
-                            self.log_event("rf", "info", "📡 Захоплено сигнал у режимі навчання (MQTT)", log_msg, rf_info)
-                        elif res.get("status") != "deduplicated":
-                            self.log_event("rf", "info", "📡 Перехоплено 433 МГц радіосигнал (MQTT)", log_msg, rf_info)
-                except Exception as e:
-                    logger.debug("Error handling MQTT RF RX: %s", e)
+                self._handle_rf_rx_payload(topic, payload, source_node="esp32")
             elif topic == f"{prefix}/esp32/ack":
                 try:
                     ack_data = json.loads(payload)
+                    if not isinstance(ack_data, dict):
+                        return
+                    # Відхиляємо ACK від чужого вузла (напр., esp8266_basement)
+                    ack_node = str(ack_data.get("node") or "esp32").strip().lower()
+                    if ack_node not in ("", "esp32"):
+                        logger.warning("Ignoring ACK from unexpected node '%s' on esp32/ack topic", ack_node)
+                        return
                     req_id = str(ack_data.get("req_id", "")).strip()
                     if req_id:
                         with self._ack_lock:
-                            self._ack_results[req_id] = ack_data
                             ev = self._ack_events.get(req_id)
-                            if ev is not None:
-                                ev.set()
+                            # Ігноруємо дублікат або ACK для невідомого/простроченого req_id
+                            if ev is None or req_id in self._ack_results:
+                                logger.debug("Ignoring duplicate/unmatched ACK for req_id=%s", req_id)
+                                return
+                            self._ack_results[req_id] = ack_data
+                            ev.set()
                         with self._lock:
                             if self.last_rf_tx_result and self.last_rf_tx_result.get("req_id") == req_id:
-                                self.last_rf_tx_result["status"] = ack_data.get("status", "ok")
+                                ack_ok = (str(ack_data.get("status") or "").lower() == "ok")
+                                self.last_rf_tx_result["status"] = ack_data.get("status", "error")
+                                self.last_rf_tx_result["tx_ok"] = ack_ok
+                                self.last_rf_tx_result["transmitter_confirmed"] = ack_ok
+                                self.last_rf_tx_result["relay_state_confirmed"] = False
                                 self.pending_commands.pop(req_id, None)
                                 self.state["pending"] = dict(self.pending_commands)
-                                self.state["ack_status"] = ack_data.get("status", "ok")
+                                self.state["ack_status"] = ack_data.get("status", "error")
                 except Exception as e:
                     logger.debug("Error handling MQTT ACK: %s", e)
             elif topic.startswith(f"{prefix}/relay/") and topic.endswith("/state"):
@@ -351,6 +507,10 @@ class ESP32Controller:
                     cli.subscribe(f"{topic_prefix}/esp32/telemetry", qos=1)
                     cli.subscribe(f"{topic_prefix}/esp32/rf/event", qos=1)
                     cli.subscribe(f"{topic_prefix}/esp32/ack", qos=1)
+                    cli.subscribe(f"{topic_prefix}/esp8266_basement/status", qos=1)
+                    cli.subscribe(f"{topic_prefix}/esp8266_basement/telemetry", qos=1)
+                    cli.subscribe(f"{topic_prefix}/esp8266_basement/ack", qos=1)
+                    cli.subscribe(f"{topic_prefix}/esp8266_basement/rf/rx", qos=1)
                     cli.subscribe(f"{topic_prefix}/rf/rx", qos=1)
                     cli.subscribe(f"{topic_prefix}/relay/+/state", qos=1)
 
@@ -1247,12 +1407,25 @@ class ESP32Controller:
                 self._send_serial_command("CMD:LIGHT:MAIN:OFF")
                 self._send_serial_command("CMD:LIGHT:BASEMENT:OFF")
                 self._send_serial_command("CMD:LIGHT:FLOOR2:OFF")
-                for z in ("floor2_kitchen", "floor2_living_room"):
+                any_rf_ok = False
+                for z in ("basement_light", "floor2_kitchen", "floor2_living_room"):
                     if hasattr(self, "rf_manager"):
                         r = self.rf_manager.get_relay_by_zone(z)
-                        if r:
-                            self.rf_transmit(r["code_off"], zone=z, action="off", name=str(r.get("name") or ""))
-                return ok_main or (self.mode == "mock")
+                        # Для RF-реле з однаковим кодом (toggle) надсилаємо сигнал лише якщо зона зараз увімкнена
+                        if r and (r.get("code_on") != r.get("code_off") or r.get("last_action") == "on"):
+                            tx_ok = self.rf_transmit(
+                                r["code_off"],
+                                zone=z,
+                                action="off",
+                                name=str(r.get("name") or ""),
+                                protocol=r.get("protocol", 1),
+                                bits=r.get("bits", 24),
+                                delay=r.get("delay", 320),
+                            )
+                            if tx_ok:
+                                any_rf_ok = True
+                                self.rf_manager.update_relay_state(r["id"], "off")
+                return ok_main or any_rf_ok or (self.mode == "mock")
             else:
                 return bool(self.light_on())
 
@@ -1273,7 +1446,8 @@ class ESP32Controller:
                 bits=relay.get("bits", 24),
                 delay=relay.get("delay", 320)
             )
-            if hasattr(self, "rf_manager"):
+            # Оновлюємо бажаний/останній підтверджений передавачем стан ЛИШЕ після позитивного результату TX
+            if ok and hasattr(self, "rf_manager"):
                 self.rf_manager.update_relay_state(relay["id"], act_norm)
             return ok
 
@@ -1348,38 +1522,73 @@ class ESP32Controller:
 
         ok = False
         used_mqtt = False
+        delivery_status = "publish_failed"
+        transmitter_confirmed = False
+        relay_state_confirmed = False
         d_us = int(delay) if delay else 320
         req_id = f"req-{uuid.uuid4().hex[:12]}"
         mqtt_payload = {"v": 1, "code": c_int, "repeats": repeats, "req_id": req_id}
         if d_us != 320:
             mqtt_payload["delay"] = d_us
             mqtt_payload["pulse_length"] = d_us
-        if self._can_use_mqtt() and self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/cmd/rf_tx", mqtt_payload):
-            ok = True
-            used_mqtt = True
-            with self._lock:
-                self.pending_commands[req_id] = {
-                    "req_id": req_id,
-                    "topic": f"{self.mqtt_topic_prefix}/esp32/cmd/rf_tx",
-                    "target": "rf",
-                    "code": c_int,
-                    "ts": time.time(),
-                }
-                self.state["pending"] = dict(self.pending_commands)
-            logger.info("RF_SEND dispatched to MQTT: code=%s, delay=%s, req_id=%s", c_int, d_us, req_id)
+
+        ack_ev: threading.Event | None = None
+        if self._can_use_mqtt():
+            ack_ev = threading.Event()
+            with self._ack_lock:
+                self._ack_events[req_id] = ack_ev
+                self._ack_results.pop(req_id, None)
+            if self._publish_mqtt(f"{self.mqtt_topic_prefix}/esp32/cmd/rf_tx", mqtt_payload):
+                ok = True
+                used_mqtt = True
+                delivery_status = "queued"
+                with self._lock:
+                    self.pending_commands[req_id] = {
+                        "req_id": req_id,
+                        "topic": f"{self.mqtt_topic_prefix}/esp32/cmd/rf_tx",
+                        "target": "rf",
+                        "expected_node": "esp32",
+                        "code": c_int,
+                        "ts": time.time(),
+                    }
+                    self.state["pending"] = dict(self.pending_commands)
+                    self.last_rf_tx_result = {
+                        "tx_ok": False,
+                        "tx_state": None,
+                        "rx_restored": None,
+                        "rf_sent": c_int,
+                        "req_id": req_id,
+                        "status": "pending_mqtt",
+                        "delivery_status": "queued",
+                        "transmitter_confirmed": False,
+                        "relay_state_confirmed": False,
+                        "transport": "mqtt",
+                        "time": time.time(),
+                    }
+                logger.info("RF_SEND queued to MQTT broker: code=%s, delay=%s, req_id=%s", c_int, d_us, req_id)
+            else:
+                with self._ack_lock:
+                    self._ack_events.pop(req_id, None)
+                    self._ack_results.pop(req_id, None)
+                ack_ev = None
+                delivery_status = "publish_failed"
+                logger.warning("RF_SEND MQTT publish failed: code=%s, req_id=%s", c_int, req_id)
         elif self._send_serial_command(f"CMD:RF_SEND:{c_int}:{d_us}"):
             ok = True
+            delivery_status = "queued"
             logger.info("RF_SEND dispatched to serial: code=%s, delay=%s, ok=%s", c_int, d_us, ok)
 
-        # Очікування відповіді від ESP32 або емуляція в mock / pending_mqtt
-        tx_ok: bool = ok
-        tx_state: int | None = 0x13 if ok else 0x01
-        rx_restored: bool | None = ok
+        # Очікування фактичного підтвердження від призначеного передавача ESP32
+        tx_ok: bool = False
+        tx_state: int | None = None
+        rx_restored: bool | None = None
 
         if self.mode == "mock":
             tx_ok = True
             tx_state = 0x13
             rx_restored = True
+            transmitter_confirmed = True
+            delivery_status = "transmitter_confirmed"
             with self._lock:
                 self.last_rf_tx_result = {
                     "tx_ok": True,
@@ -1387,20 +1596,49 @@ class ESP32Controller:
                     "rx_restored": True,
                     "rf_sent": c_int,
                     "status": "ok",
+                    "delivery_status": "transmitter_confirmed",
+                    "transmitter_confirmed": True,
+                    "relay_state_confirmed": False,
                     "time": time.time(),
                 }
-        elif used_mqtt:
-            tx_ok = True
-            tx_state = None
-            rx_restored = None
+        elif used_mqtt and ack_ev is not None:
+            got_ack = ack_ev.wait(timeout=float(getattr(self, "_rf_ack_timeout_sec", 2.5)))
+            with self._ack_lock:
+                self._ack_events.pop(req_id, None)
+                ack = self._ack_results.pop(req_id, None)
             with self._lock:
+                self.pending_commands.pop(req_id, None)
+                self.state["pending"] = dict(self.pending_commands)
+                if got_ack and isinstance(ack, dict):
+                    ack_status = str(ack.get("status") or "").lower()
+                    ack_node = str(ack.get("node") or "esp32").strip().lower()
+                    if ack_node in ("", "esp32") and ack_status == "ok":
+                        tx_ok = True
+                        tx_state = 0x13
+                        transmitter_confirmed = True
+                        delivery_status = "transmitter_confirmed"
+                        self.state["ack_status"] = "ok"
+                    else:
+                        tx_ok = False
+                        tx_state = None
+                        delivery_status = "tx_failed"
+                        self.state["ack_status"] = "error"
+                else:
+                    tx_ok = False
+                    tx_state = None
+                    delivery_status = "timeout_unknown"
+                    self.state["ack_status"] = "timeout"
+
                 self.last_rf_tx_result = {
-                    "tx_ok": True,
-                    "tx_state": None,
-                    "rx_restored": None,
+                    "tx_ok": tx_ok,
+                    "tx_state": tx_state,
+                    "rx_restored": rx_restored,
                     "rf_sent": c_int,
                     "req_id": req_id,
-                    "status": "pending_mqtt",
+                    "status": "ok" if tx_ok else delivery_status,
+                    "delivery_status": delivery_status,
+                    "transmitter_confirmed": transmitter_confirmed,
+                    "relay_state_confirmed": False,
                     "transport": "mqtt",
                     "time": time.time(),
                 }
@@ -1410,27 +1648,50 @@ class ESP32Controller:
                 logger.info("RF_SEND event wait result: event_set=%s, last_rf_tx_result=%s", event_set, self.last_rf_tx_result)
             with self._lock:
                 if self.last_rf_tx_result:
-                    tx_ok = bool(self.last_rf_tx_result.get("tx_ok", True))
+                    tx_ok = bool(self.last_rf_tx_result.get("tx_ok", False))
                     tx_state = self.last_rf_tx_result.get("tx_state")
                     rx_restored = bool(self.last_rf_tx_result.get("rx_restored", True))
+                    transmitter_confirmed = tx_ok
+                    delivery_status = "transmitter_confirmed" if tx_ok else "tx_failed"
+                    self.last_rf_tx_result["delivery_status"] = delivery_status
+                    self.last_rf_tx_result["transmitter_confirmed"] = transmitter_confirmed
+                    self.last_rf_tx_result["relay_state_confirmed"] = False
                 else:
                     tx_ok = False
                     tx_state = None
                     rx_restored = False
+                    delivery_status = "timeout_unknown"
                     self.last_rf_tx_result = {
                         "tx_ok": False,
                         "tx_state": None,
                         "rx_restored": False,
                         "status": "timeout",
+                        "delivery_status": "timeout_unknown",
+                        "transmitter_confirmed": False,
+                        "relay_state_confirmed": False,
                         "time": time.time(),
                     }
+        else:
+            with self._lock:
+                self.last_rf_tx_result = {
+                    "tx_ok": False,
+                    "tx_state": None,
+                    "rx_restored": False,
+                    "rf_sent": c_int,
+                    "req_id": req_id,
+                    "status": delivery_status,
+                    "delivery_status": delivery_status,
+                    "transmitter_confirmed": False,
+                    "relay_state_confirmed": False,
+                    "time": time.time(),
+                }
 
         is_success = bool(ok and tx_ok and (rx_restored is not False))
         log_status = "info" if is_success else "error"
         log_title = f"📡 Передача 433 МГц: {desc}"
-        state_label = f"0x{tx_state:02X}" if isinstance(tx_state, int) else ("pending_mqtt" if used_mqtt else str(tx_state))
-        rx_label = "OK" if rx_restored is True else ("PENDING" if rx_restored is None else "FAIL")
-        log_msg = f"Код: {c_int} ({hex_code}) | Дія: {action.upper()} | TX: {'OK' if tx_ok else 'FAIL'} (state={state_label}) | RX: {rx_label}"
+        state_label = f"0x{tx_state:02X}" if isinstance(tx_state, int) else delivery_status
+        rx_label = "OK" if rx_restored is True else ("N/A" if rx_restored is None else "FAIL")
+        log_msg = f"Код: {c_int} ({hex_code}) | Дія: {action.upper()} | TX: {'OK' if tx_ok else 'FAIL'} ({delivery_status}, state={state_label}) | Relay feedback: ні"
         self.log_event("rf", log_status, log_title, log_msg, {
             "code": c_int,
             "hex": hex_code,
@@ -1438,7 +1699,10 @@ class ESP32Controller:
             "action": action,
             "tx_ok": tx_ok,
             "tx_state": tx_state,
-            "rx_restored": rx_restored
+            "rx_restored": rx_restored,
+            "delivery_status": delivery_status,
+            "transmitter_confirmed": transmitter_confirmed,
+            "relay_state_confirmed": relay_state_confirmed,
         })
 
         if hasattr(self, "rf_manager"):
@@ -1449,7 +1713,7 @@ class ESP32Controller:
                 zone=zone,
                 zone_title=desc,
                 status="success" if is_success else "error",
-                details=f"Команда {action.upper()} для {desc} (tx_ok={tx_ok}, state={state_label}, rx_restored={rx_restored})",
+                details=f"Команда {action.upper()} для {desc} ({delivery_status}, tx_ok={tx_ok}, state={state_label}, rx={rx_label}, relay_confirmed=False)",
                 protocol=protocol,
                 bits=bits,
                 delay=delay

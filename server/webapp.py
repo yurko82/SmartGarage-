@@ -340,6 +340,19 @@ def light_zone_off():
     return jsonify({"success": True, "zone": zone, "action": "off", "executed": True})
 
 
+def _get_zones_state() -> dict[str, bool]:
+    zones_state: dict[str, bool] = {}
+    if hasattr(garage, "esp32") and garage.esp32 and hasattr(garage.esp32, "rf_manager"):
+        try:
+            for r in garage.esp32.rf_manager.get_relays().values():
+                z = r.get("zone")
+                if z:
+                    zones_state[str(z)] = (r.get("last_action") == "on")
+        except Exception:
+            pass
+    return zones_state
+
+
 @app.route("/api/device/zone/control", methods=["POST"])
 @require_auth
 def device_zone_control():
@@ -353,15 +366,32 @@ def device_zone_control():
     else:
         return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
+    zones_state = _get_zones_state()
+    tx_info = getattr(garage.esp32, "last_rf_tx_result", {}) or {}
+    delivery_status = str(tx_info.get("delivery_status") or ("transmitter_confirmed" if ok else "timeout_unknown"))
+    transmitter_confirmed = bool(tx_info.get("transmitter_confirmed", ok))
     if not ok:
         return jsonify({
             "success": False,
             "zone": zone,
             "action": action,
             "executed": False,
+            "delivery_status": delivery_status,
+            "transmitter_confirmed": False,
+            "relay_state_confirmed": False,
+            "zones": zones_state,
             "error": "ESP32 офлайн або не вдалося виконати команду зони",
         }), 503
-    return jsonify({"success": True, "zone": zone, "action": action, "executed": True})
+    return jsonify({
+        "success": True,
+        "zone": zone,
+        "action": action,
+        "executed": True,
+        "delivery_status": delivery_status,
+        "transmitter_confirmed": transmitter_confirmed,
+        "relay_state_confirmed": False,
+        "zones": zones_state,
+    })
 
 
 @app.route("/api/device/fan/toggle", methods=["POST"])
@@ -618,6 +648,7 @@ def garage_state():
         except Exception:
             pass
     state["presence"] = presence_summary
+    state["zones"] = _get_zones_state()
 
     # Record point into telemetry history only if real FRESH readings exist
     if primary_current_temp is not None and primary_online:
@@ -979,7 +1010,10 @@ def rf_zones_get():
 def rf_relays_get():
     if hasattr(garage, "esp32") and garage.esp32:
         relays = garage.esp32.get_rf_relays()
-        return jsonify({"success": True, "relays": relays})
+        warnings_list = []
+        if hasattr(garage.esp32, "rf_manager") and hasattr(garage.esp32.rf_manager, "get_config_warnings"):
+            warnings_list = garage.esp32.rf_manager.get_config_warnings()
+        return jsonify({"success": True, "relays": relays, "warnings": warnings_list})
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
 
@@ -1101,7 +1135,10 @@ def rf_transmit_route():
         tx_info = getattr(garage.esp32, "last_rf_tx_result", {}) or {}
         tx_ok = bool(tx_info.get("tx_ok", ok))
         tx_state = tx_info.get("tx_state")
-        rx_restored = bool(tx_info.get("rx_restored", ok))
+        rx_restored = tx_info.get("rx_restored")
+        delivery_status = str(tx_info.get("delivery_status") or ("transmitter_confirmed" if ok else "timeout_unknown"))
+        transmitter_confirmed = bool(tx_info.get("transmitter_confirmed", ok))
+        relay_state_confirmed = False
         if not ok:
             return _esp32_unconfirmed_response(
                 "ESP32 офлайн або не підтвердив RF-передачу (timeout/немає ACK)",
@@ -1111,16 +1148,22 @@ def rf_transmit_route():
                 tx_ok=tx_ok,
                 tx_state=tx_state,
                 rx_restored=rx_restored,
+                delivery_status=delivery_status,
+                transmitter_confirmed=transmitter_confirmed,
+                relay_state_confirmed=relay_state_confirmed,
             )
         return jsonify({
             "success": True,
-            "confirmed": True,
+            "confirmed": transmitter_confirmed,
             "code": code_int,
             "zone": zone,
             "action": action,
             "tx_ok": tx_ok,
             "tx_state": tx_state,
             "rx_restored": rx_restored,
+            "delivery_status": delivery_status,
+            "transmitter_confirmed": transmitter_confirmed,
+            "relay_state_confirmed": relay_state_confirmed,
         })
     return jsonify({"success": False, "error": "ESP32 не ініціалізовано"}), 500
 
@@ -1889,9 +1932,39 @@ def _stop_camera_proc(proc: subprocess.Popen | None) -> None:
         pass
 
 
+def _check_camera_access():
+    """Fail-closed перевірка доступу до /camera та /api/camera/* без зміни глобального режиму PIN."""
+    import hmac
+    import os
+    from flask import session
+
+    cam_token = (os.getenv("CAMERA_ACCESS_TOKEN") or "").strip()
+    if cam_token:
+        header_tok = (request.headers.get("X-Camera-Token") or "").strip()
+        auth_hdr = (request.headers.get("Authorization") or "").strip()
+        bearer_tok = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+        provided = header_tok or bearer_tok
+        if provided and hmac.compare_digest(provided, cam_token):
+            return None
+        return jsonify({"success": False, "error": "Потрібен дійсний CAMERA_ACCESS_TOKEN (у заголовку X-Camera-Token або Authorization: Bearer)"}), 403
+
+    # Допускається лише явно увімкнений режим PIN із чинною автентифікованою сесією
+    pin_mode_enabled = bool(app.config.get("STRICT_AUTH") or str(os.getenv("REQUIRE_PIN", "")).lower() in ("1", "true", "yes"))
+    if pin_mode_enabled and session.get("authenticated"):
+        return None
+
+    return jsonify({
+        "success": False,
+        "error": "Доступ до камери вимкнено за замовчуванням. Налаштуйте CAMERA_ACCESS_TOKEN або увійдіть за PIN у режимі STRICT_AUTH.",
+    }), 403
+
+
 @app.route("/api/camera/snapshot", methods=["GET"])
 def api_camera_snapshot():
     """Робить одиночний JPEG-знімок із веб-камери /dev/video0 через GStreamer."""
+    denied = _check_camera_access()
+    if denied is not None:
+        return denied
     if app.config.get("TESTING") and not _is_mocked_callable(subprocess.run):
         return jsonify({"success": False, "error": "Камера недоступна"}), 503
     if not Path("/dev/video0").exists() and not _is_mocked_callable(subprocess.run):
@@ -1919,8 +1992,9 @@ def api_camera_snapshot():
     try:
         with _camera_lock:
             global _active_camera_proc
-            _stop_camera_proc(_active_camera_proc)
-            _active_camera_proc = None
+            # Не вбиваємо активний stream іншого клієнта під час одиночного запиту
+            if _active_camera_proc is not None and _active_camera_proc.poll() is None:
+                return jsonify({"success": False, "error": "Камера зайнята активним відеопотоком"}), 409
             res = subprocess.run(cmd, capture_output=True, timeout=6)
         if res.returncode != 0 or not res.stdout:
             return jsonify({"success": False, "error": "Камера недоступна"}), 503
@@ -1936,6 +2010,9 @@ def api_camera_snapshot():
 @app.route("/api/camera/stream", methods=["GET"])
 def api_camera_stream():
     """Живий MJPEG-потік із веб-камери /dev/video0 через GStreamer."""
+    denied = _check_camera_access()
+    if denied is not None:
+        return denied
     if app.config.get("TESTING") and not _is_mocked_callable(subprocess.Popen):
         return jsonify({"success": False, "error": "Камера недоступна"}), 503
     if not Path("/dev/video0").exists() and not _is_mocked_callable(subprocess.Popen):
@@ -1967,7 +2044,9 @@ def api_camera_stream():
 
     with _camera_lock:
         global _active_camera_proc
-        _stop_camera_proc(_active_camera_proc)
+        # Забороняємо паралельному запиту некоректно завершувати чужий активний stream
+        if _active_camera_proc is not None and _active_camera_proc.poll() is None:
+            return jsonify({"success": False, "error": "Відеопотік уже активний іншим клієнтом"}), 409
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             _active_camera_proc = proc
@@ -2001,6 +2080,9 @@ def api_camera_stream():
 @app.route("/camera", methods=["GET"])
 def camera_page():
     """Легка окрема сторінка перегляду камери ноутбука."""
+    denied = _check_camera_access()
+    if denied is not None:
+        return denied
     return render_template("index.html", llm_model=config.OPENROUTER_MODEL)
 
 

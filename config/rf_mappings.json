@@ -97,7 +97,7 @@
       "enabled": true,
       "created_at": 1795962740.3433893,
       "last_switched": 1797690210.7678306,
-      "last_action": "on"
+      "last_action": "off"
     },
     "relay_basement_fan": {
       "id": "relay_basement_fan",
@@ -113,7 +113,7 @@
       "enabled": true,
       "created_at": 1795962740.34339,
       "last_switched": null,
-      "last_action": null
+      "last_action": "off"
     },
     "relay_floor2_kitchen": {
       "id": "relay_floor2_kitchen",
@@ -129,7 +129,7 @@
       "enabled": true,
       "created_at": 1795962740.3433902,
       "last_switched": null,
-      "last_action": null
+      "last_action": "off"
     },
     "relay_floor2_living_room": {
       "id": "relay_floor2_living_room",
@@ -145,7 +145,7 @@
       "enabled": true,
       "created_at": 1795962740.3433905,
       "last_switched": null,
-      "last_action": null
+      "last_action": "off"
     }
   }
 }

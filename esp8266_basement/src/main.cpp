@@ -64,15 +64,12 @@
 #define PIN_LIGHT_ADC A0
 #define LIGHT_HYSTERESIS 30
 
-// --- MQTT топіки (сумісні з docs/MQTT_CONTRACT.md) ---
-static const char* TOPIC_STATUS    = "smartgarage/esp32/status";
-static const char* TOPIC_TELEMETRY = "smartgarage/esp32/telemetry";
-static const char* TOPIC_COMMAND   = "smartgarage/esp32/command";
-static const char* TOPIC_ACK       = "smartgarage/esp32/ack";
-static const char* TOPIC_RF_RX     = "smartgarage/rf/rx";
-static const char* TOPIC_RF_EVENT  = "smartgarage/esp32/rf/event";
-static const char* TOPIC_RF_TX     = "smartgarage/rf/tx";
-static const char* TOPIC_CMD_RF_TX = "smartgarage/esp32/cmd/rf_tx";
+// --- Окремий MQTT namespace для вузла підвалу (не перетинається з smartgarage/esp32/*) ---
+static const char* TOPIC_STATUS    = "smartgarage/esp8266_basement/status";
+static const char* TOPIC_TELEMETRY = "smartgarage/esp8266_basement/telemetry";
+static const char* TOPIC_COMMAND   = "smartgarage/esp8266_basement/command";
+static const char* TOPIC_ACK       = "smartgarage/esp8266_basement/ack";
+static const char* TOPIC_RF_RX     = "smartgarage/esp8266_basement/rf/rx";
 
 WiFiClient wifiClient;
 PubSubClient mqttClient(wifiClient);
@@ -302,6 +299,7 @@ static void publishAck(const char* reqId, bool ok, const char* action, const cha
     if (!mqttClient.connected() || !reqId || !reqId[0]) return;
     JsonDocument doc;
     doc["v"] = 1;
+    doc["node"] = "esp8266_basement";
     doc["req_id"] = reqId;
     doc["status"] = ok ? "ok" : "error";
     doc["action"] = action;
@@ -490,37 +488,27 @@ static void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     String sMsg(buf);
     sMsg.trim();
 
-    if (sTopic == TOPIC_RF_TX || sTopic == TOPIC_CMD_RF_TX) {
+    // Вузол підвалу слухає виключно власний адресований топік команд (не центральний RF TX)
+    if (sTopic == TOPIC_COMMAND) {
         if (sMsg.startsWith("{")) {
             JsonDocument doc;
             if (deserializeJson(doc, sMsg) == DeserializationError::Ok) {
                 const char* reqId = doc["req_id"] | "";
-                if (reqId[0]) {
-                    for (int i = 0; i < 16; i++) {
-                        if (strcmp(s_recentAck[i].req_id, reqId) == 0) {
-                            publishAck(reqId, s_recentAck[i].ok, "rf_tx", "Duplicate req_id", true);
-                            return;
-                        }
+                const char* cmdText = doc["cmd"] | (doc["command"] | "");
+                if (cmdText[0]) {
+                    handleCommandText(String(cmdText));
+                    if (reqId[0]) {
+                        publishAck(reqId, true, "command", "Executed on esp8266_basement", false);
                     }
+                } else if (reqId[0]) {
+                    publishAck(reqId, false, "command", "Empty command payload", false);
                 }
-                unsigned long code = doc["code"] | 0;
-                int repeats = doc["repeats"] | 10;
-                unsigned int delayUs = doc["delay"] | (doc["pulse_length"] | RF_PULSE_LENGTH);
-                bool ok = (code > 0) && transmitRfCode(code, (unsigned int)repeats, delayUs, nullptr);
-                if (reqId[0]) {
-                    strncpy(s_recentAck[s_recentAckPos].req_id, reqId, 47);
-                    s_recentAck[s_recentAckPos].req_id[47] = '\0';
-                    s_recentAck[s_recentAckPos].ok = ok;
-                    s_recentAckPos = (s_recentAckPos + 1) % 16;
-                    publishAck(reqId, ok, "rf_tx", ok ? "Transmitted" : "CC1101 TX failed", false);
-                }
+            } else {
+                Serial.println("[MQTT] Некоректний JSON у TOPIC_COMMAND");
             }
-        } else {
-            unsigned long code = strtoul(sMsg.c_str(), nullptr, 0);
-            if (code > 0) transmitRfCode(code, 10, RF_PULSE_LENGTH, nullptr);
+        } else if (sMsg.length() > 0) {
+            handleCommandText(sMsg);
         }
-    } else if (sTopic == TOPIC_COMMAND) {
-        handleCommandText(sMsg);
     }
 }
 
@@ -535,9 +523,7 @@ static void reconnectMqtt() {
     if (mqttClient.connect("SmartGarage-ESP8266-Basement", MQTT_USER, MQTT_PASSWORD, TOPIC_STATUS, 1, true, "offline")) {
         mqttClient.publish(TOPIC_STATUS, "online", true);
         mqttClient.subscribe(TOPIC_COMMAND);
-        mqttClient.subscribe(TOPIC_RF_TX);
-        mqttClient.subscribe(TOPIC_CMD_RF_TX);
-        Serial.println("[MQTT] Підключено до брокера!");
+        Serial.println("[MQTT] Підключено до брокера (smartgarage/esp8266_basement/*)!");
     }
 }
 
@@ -623,7 +609,7 @@ void loop() {
         unsigned int delayVal = mySwitch.getReceivedDelay();
         mySwitch.resetAvailable();
 
-        if (val != 0 && (bits == 20 || bits == 24 || bits == 32)) {
+        if (val != 0 && (bits == 20 || bits == 22 || bits == 24 || bits == 32)) {
             Serial.printf("[D1_RF_RX] Код: %lu (0x%lX) | Біти: %u | Протокол: %u | Затримка: %u\n",
                           val, val, bits, proto, delayVal);
             if (rfLearningActive) {
@@ -635,8 +621,11 @@ void loop() {
                 snprintf(buf, sizeof(buf),
                          "{\"v\":1,\"node\":\"esp8266_basement\",\"code\":%lu,\"hex\":\"0x%lX\",\"bits\":%u,\"protocol\":%u,\"bit_length\":%u,\"pulse_length\":%u,\"delay\":%u}",
                          val, val, bits, proto, bits, delayVal, delayVal);
-                mqttClient.publish("smartgarage/basement/rf_rx", buf, false);
+                mqttClient.publish(TOPIC_RF_RX, buf, false);
             }
+        } else if (val != 0) {
+            Serial.printf("[D1_RF_RX] Відхилено кадр непідтримуваної довжини: code=%lu bits=%u proto=%u delay=%u\n",
+                          val, bits, proto, delayVal);
         }
     }
 

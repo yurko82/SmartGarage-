@@ -1425,14 +1425,81 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnAllLightsOff) {
         btnAllLightsOff.addEventListener('click', async () => {
             hapticFeedback();
-            await fetch('/api/device/light/state', {
+            await fetch('/api/device/zone/control', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ state: false })
+                body: JSON.stringify({ zone: 'all', action: 'off' })
             });
             fetchTelemetry();
         });
     }
+
+    // --- 4 RF ZONES TOUCH TILES (Basement Light/Fan, Floor 2 Kitchen/Living Room) ---
+    const DASH_ZONES = [
+        { id: 'tileZoneBasementLight', statusId: 'statusZoneBasementLight', zone: 'basement_light', cls: 'active-light' },
+        { id: 'tileZoneBasementFan', statusId: 'statusZoneBasementFan', zone: 'basement_fan', cls: 'active-fan' },
+        { id: 'tileZoneKitchen', statusId: 'statusZoneKitchen', zone: 'floor2_kitchen', cls: 'active-light' },
+        { id: 'tileZoneLivingRoom', statusId: 'statusZoneLivingRoom', zone: 'floor2_living_room', cls: 'active-light' },
+    ];
+
+    function renderDashZones(zones) {
+        const z = zones || {};
+        DASH_ZONES.forEach(item => {
+            const tile = document.getElementById(item.id);
+            const statusEl = document.getElementById(item.statusId);
+            const isOn = Boolean(z[item.zone]);
+            if (tile) tile.classList.toggle(item.cls, isOn);
+            if (statusEl) statusEl.textContent = isOn ? 'Увімкнено' : 'Вимкнено';
+        });
+        const hubGarageLight = document.getElementById('hubGarageLight');
+        if (hubGarageLight) {
+            const anyLight = Boolean(z.basement_light || z.floor2_kitchen || z.floor2_living_room);
+            hubGarageLight.textContent = anyLight ? 'Увімкнено' : 'Вимкнено';
+            hubGarageLight.style.color = anyLight ? '#fbbf24' : '#cbd5e1';
+        }
+        const hubGarageFan = document.getElementById('hubGarageFan');
+        if (hubGarageFan) {
+            const fanOn = Boolean(z.basement_fan);
+            hubGarageFan.textContent = fanOn ? 'Увімкнено' : 'Вимкнено';
+            hubGarageFan.style.color = fanOn ? '#22d3ee' : '#cbd5e1';
+        }
+    }
+
+    DASH_ZONES.forEach(item => {
+        const tile = document.getElementById(item.id);
+        if (!tile) return;
+        tile.addEventListener('click', async () => {
+            hapticFeedback();
+            const nextAction = tile.classList.contains(item.cls) ? 'off' : 'on';
+            const statusEl = document.getElementById(item.statusId);
+            if (statusEl) statusEl.textContent = nextAction === 'on' ? 'Вмикаю...' : 'Вимикаю...';
+            try {
+                const res = await fetch('/api/device/zone/control', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ zone: item.zone, action: nextAction })
+                });
+                const data = await res.json();
+                if (data.success && data.zones) {
+                    renderDashZones(data.zones);
+                } else if (data.success) {
+                    tile.classList.toggle(item.cls, nextAction === 'on');
+                    if (statusEl) statusEl.textContent = nextAction === 'on' ? 'Увімкнено' : 'Вимкнено';
+                } else if (statusEl && data.error) {
+                    statusEl.textContent = data.error;
+                }
+            } catch (err) {
+                console.error(err);
+                if (statusEl) statusEl.textContent = 'Помилка зв\'язку';
+            }
+        });
+        tile.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                tile.click();
+            }
+        });
+    });
 
     function updateLightState(on) {
         isLightOn = !!on;
@@ -2351,6 +2418,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 // Render Presence inside Sensors section
                 renderDashPresence(st.presence);
+
+                // Render 4 RF Zones inside Garage section & home hub tile
+                renderDashZones(st.zones);
 
                 // Render Inverter (both hub tile and full detail section)
                 renderDashboardInverter(st.inverter);

@@ -775,8 +775,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     setEl('mobRfPillText', `CC1101 · ${rfMode}`);
                     setEl('ovLiveSyncText', `Оновлено · ${new Date().toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`);
 
-                    // Overview Lighting Toggles State Sync
-                    const relaysReady = s.relays_installed !== false;
+                    // Overview Lighting Toggles State Sync (real tracked RF zones from server)
+                    const zStates = s.zones || {};
                     const syncToggle = (btnId, subId, isOn, idleSub) => {
                         const btn = document.getElementById(btnId);
                         const sub = document.getElementById(subId);
@@ -787,12 +787,13 @@ document.addEventListener('DOMContentLoaded', () => {
                             if (row) row.classList.toggle('is-on', Boolean(isOn));
                         }
                         if (sub) {
-                            sub.textContent = !relaysReady ? 'Статус: очікує реле' : (isOn ? 'Увімкнено' : idleSub);
+                            sub.textContent = isOn ? 'Увімкнено' : idleSub;
                         }
                     };
-                    syncToggle('ovToggleBasement', 'ovStatusBasement', Boolean(s.light), 'Вимкнено');
-                    syncToggle('ovToggleFloor2', 'ovStatusFloor2', Boolean(s.floor2_light || s.light), 'Вимкнено');
-                    syncToggle('ovToggleFan', 'ovStatusFan', Boolean(s.fan), 'гараж · вимкнено');
+                    syncToggle('ovToggleBasement', 'ovStatusBasement', Boolean(zStates.basement_light), 'Вимкнено');
+                    syncToggle('ovToggleFan', 'ovStatusFan', Boolean(zStates.basement_fan), 'Вимкнено');
+                    syncToggle('ovToggleKitchen', 'ovStatusKitchen', Boolean(zStates.floor2_kitchen), 'Вимкнено');
+                    syncToggle('ovToggleLivingRoom', 'ovStatusLivingRoom', Boolean(zStates.floor2_living_room), 'Вимкнено');
 
                     // Presence & Events bottom strip (#presenceCard)
                     const pres = s.presence || {};
@@ -4014,75 +4015,75 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }, 3500);
 
-    // --- OVERVIEW INTERACTIVE CONTROLS (Lighting, Media Now, AI Quick Command) ---
-    const ovToggleBasement = document.getElementById('ovToggleBasement');
-    if (ovToggleBasement) {
-        ovToggleBasement.addEventListener('click', () => {
-            const nextAction = ovToggleBasement.classList.contains('is-on') ? 'off' : 'on';
+    // --- OVERVIEW INTERACTIVE CONTROLS (Lighting 4 RF Zones, Media Now, AI Quick Command) ---
+    function applyOverviewZoneUi(btnId, statusId, isOn, idleText = 'Вимкнено') {
+        const btn = document.getElementById(btnId);
+        const sub = document.getElementById(statusId);
+        if (btn) {
+            btn.classList.toggle('is-on', Boolean(isOn));
+            btn.setAttribute('aria-checked', isOn ? 'true' : 'false');
+            const row = btn.closest('.lighting-row');
+            if (row) row.classList.toggle('is-on', Boolean(isOn));
+        }
+        if (sub) sub.textContent = isOn ? 'Увімкнено' : idleText;
+    }
+
+    function bindOverviewZoneToggle(btnId, statusId, zone, idleText = 'Вимкнено') {
+        const btn = document.getElementById(btnId);
+        if (!btn) return;
+        btn.addEventListener('click', () => {
+            const nextAction = btn.classList.contains('is-on') ? 'off' : 'on';
+            const sub = document.getElementById(statusId);
+            if (sub) sub.textContent = nextAction === 'on' ? 'Вмикаю...' : 'Вимикаю...';
+            btn.disabled = true;
             fetch('/api/device/zone/control', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ zone: 'basement_light', action: nextAction })
+                body: JSON.stringify({ zone, action: nextAction })
             })
             .then(r => r.json())
             .then(d => {
-                if (!d.success && d.error) {
-                    const sub = document.getElementById('ovStatusBasement');
-                    if (sub) sub.textContent = d.error;
+                if (d.success) {
+                    const zones = d.zones || {};
+                    const isOn = Object.prototype.hasOwnProperty.call(zones, zone)
+                        ? Boolean(zones[zone])
+                        : (nextAction === 'on');
+                    applyOverviewZoneUi(btnId, statusId, isOn, idleText);
+                } else if (sub && d.error) {
+                    sub.textContent = d.error;
                 }
                 updateTelemetry();
             })
-            .catch(() => {});
+            .catch(() => {
+                if (sub) sub.textContent = 'Помилка зв\'язку';
+            })
+            .finally(() => { btn.disabled = false; });
         });
     }
 
-    const ovToggleFloor2 = document.getElementById('ovToggleFloor2');
-    if (ovToggleFloor2) {
-        ovToggleFloor2.addEventListener('click', () => {
-            const nextAction = ovToggleFloor2.classList.contains('is-on') ? 'off' : 'on';
-            fetch('/api/device/zone/control', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ zone: 'floor2_light', action: nextAction })
-            })
-            .then(r => r.json())
-            .then(d => {
-                if (!d.success && d.error) {
-                    const sub = document.getElementById('ovStatusFloor2');
-                    if (sub) sub.textContent = d.error;
-                }
-                updateTelemetry();
-            })
-            .catch(() => {});
-        });
-    }
-
-    const ovToggleFan = document.getElementById('ovToggleFan');
-    if (ovToggleFan) {
-        ovToggleFan.addEventListener('click', () => {
-            fetch('/api/device/fan/toggle', { method: 'POST' })
-                .then(r => r.json())
-                .then(d => {
-                    if (!d.success && d.error) {
-                        const sub = document.getElementById('ovStatusFan');
-                        if (sub) sub.textContent = d.error;
-                    }
-                    updateTelemetry();
-                })
-                .catch(() => {});
-        });
-    }
+    bindOverviewZoneToggle('ovToggleBasement', 'ovStatusBasement', 'basement_light', 'Вимкнено');
+    bindOverviewZoneToggle('ovToggleFan', 'ovStatusFan', 'basement_fan', 'Вимкнено');
+    bindOverviewZoneToggle('ovToggleKitchen', 'ovStatusKitchen', 'floor2_kitchen', 'Вимкнено');
+    bindOverviewZoneToggle('ovToggleLivingRoom', 'ovStatusLivingRoom', 'floor2_living_room', 'Вимкнено');
 
     const ovBtnAllLightsOff = document.getElementById('ovBtnAllLightsOff');
     if (ovBtnAllLightsOff) {
         ovBtnAllLightsOff.addEventListener('click', () => {
             ovBtnAllLightsOff.disabled = true;
-            fetch('/api/device/light/state', {
+            fetch('/api/device/zone/control', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ state: false })
+                body: JSON.stringify({ zone: 'all', action: 'off' })
             })
-            .then(() => updateTelemetry())
+            .then(r => r.json())
+            .then(d => {
+                if (d.success && d.zones) {
+                    applyOverviewZoneUi('ovToggleBasement', 'ovStatusBasement', Boolean(d.zones.basement_light));
+                    applyOverviewZoneUi('ovToggleKitchen', 'ovStatusKitchen', Boolean(d.zones.floor2_kitchen));
+                    applyOverviewZoneUi('ovToggleLivingRoom', 'ovStatusLivingRoom', Boolean(d.zones.floor2_living_room));
+                }
+                updateTelemetry();
+            })
             .catch(() => {})
             .finally(() => { ovBtnAllLightsOff.disabled = false; });
         });
@@ -4243,6 +4244,30 @@ document.addEventListener('DOMContentLoaded', () => {
                 });
         });
     }
+
+    // --- ACCESSIBILITY: Клавіатурна активація Enter/Space для елементів role="button" та синхронізація aria-selected ---
+    document.querySelectorAll('[role="button"]').forEach(el => {
+        if (el.tagName === 'BUTTON' || el.tagName === 'A') return;
+        if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
+        el.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                el.click();
+            }
+        });
+    });
+
+    const allTabButtons = document.querySelectorAll('.tab-btn, .mobile-nav-btn');
+    allTabButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+            const target = btn.getAttribute('data-tab');
+            if (!target) return;
+            allTabButtons.forEach(b => {
+                const isActive = (b.getAttribute('data-tab') === target);
+                b.setAttribute('aria-selected', isActive ? 'true' : 'false');
+            });
+        });
+    });
 
     function escapeHtml(text) {
         if (!text) return '';

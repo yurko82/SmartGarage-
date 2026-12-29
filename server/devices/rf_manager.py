@@ -351,17 +351,50 @@ class RfManager:
         return False
 
     # --- RADIO RELAYS (TX) ---
+    @staticmethod
+    def is_toggle_relay(relay: dict[str, Any]) -> bool:
+        """Повертає True, якщо code_on == code_off (режим toggle без окремих ON/OFF кодів)."""
+        code_on = relay.get("code_on")
+        code_off = relay.get("code_off")
+        return code_on is not None and code_off is not None and int(code_on) == int(code_off)
+
+    def _annotate_relay(self, relay: dict[str, Any]) -> dict[str, Any]:
+        """Додає явну семантику control_mode та відсутності зворотного зв'язку стану реле."""
+        item = dict(relay)
+        toggle = self.is_toggle_relay(item)
+        item["control_mode"] = "toggle" if toggle else "discrete"
+        item["has_feedback"] = False
+        item["relay_state_confirmed"] = False
+        if toggle:
+            item["warning"] = (
+                f"Зона '{item.get('zone')}' використовує однаковий код для ON/OFF "
+                f"({item.get('code_on_hex') or item.get('code_on')}) — це toggle без зворотного зв'язку."
+            )
+        return item
+
+    def get_config_warnings(self) -> list[str]:
+        """Повертає перелік попереджень конфігурації RF-реле (зокрема однакові ON/OFF коди)."""
+        warnings_list: list[str] = []
+        for r in self.relays.values():
+            if self.is_toggle_relay(r):
+                warnings_list.append(
+                    f"Зона '{r.get('zone')}' ({r.get('name')}): однаковий код для ON/OFF "
+                    f"({r.get('code_on_hex') or r.get('code_on')}) — режим toggle без зворотного зв'язку."
+                )
+        return warnings_list
+
     def get_relays(self) -> dict[str, dict[str, Any]]:
-        return dict(self.relays)
+        return {k: self._annotate_relay(v) for k, v in self.relays.items()}
 
     def get_relay(self, relay_id: str) -> dict[str, Any] | None:
-        return self.relays.get(str(relay_id))
+        r = self.relays.get(str(relay_id))
+        return self._annotate_relay(r) if r is not None else None
 
     def get_relay_by_zone(self, zone: str) -> dict[str, Any] | None:
         zone_norm = (zone or "").strip().lower()
         for r in self.relays.values():
             if r.get("enabled", True) and r.get("zone", "").lower() == zone_norm:
-                return dict(r)
+                return self._annotate_relay(r)
         return None
 
     def set_relay(
