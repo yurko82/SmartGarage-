@@ -48,5 +48,8 @@ esp8266_basement/src/secrets.h
 .agents/board/live_events.jsonl
 .agents/board/.live_events.lock
 
+# Local server status & internal infrastructure documentation
+SERVER_STATUS.md
+
 
 

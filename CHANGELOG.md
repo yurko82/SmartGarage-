@@ -22,7 +22,7 @@ All notable changes to the Smart Garage Infrastructure project will be documente
 - **Truthful Documentation Alignment**:
   - Повністю оновлено [`README.md`](README.md): чесно задекларовано, що фізичний привід воріт не встановлено (заблоковано), датчик газу не змонтовано, застарілі сенсори відображаються як історичні, а хмарні TTS-провайдери потребують ключів у `.env`.
   - Оновлено [`.env.example`](.env.example) актуальними змінними OpenRouter, TTS та безпеки.
-  - Оновлено [`SERVER_STATUS.md`](SERVER_STATUS.md) із зазначенням статусу всіх підсистем.
+  - Оновлено локальний `SERVER_STATUS.md` (поза репозиторієм, у `.gitignore`) із зазначенням статусу всіх підсистем.
 
 ## [0.5.0] - 2026-11-03
 
